@@ -35,9 +35,27 @@ The 16-bit IDCT rounding fix (#10) is the only approved difference from the old 
 | `-funroll-loops` | x0.983 on 9950X3D | slower |
 | Three-symbol Golomb LUT (584 of 4096 entries fit a third symbol in the 12-bit peek) | decode x0.71-0.80 (8-bit formats), hashes equal | extra count==3 branch and third write per lookup cost far more than the saved lookups |
 
+## Verification matrix
+
+Ran a 960-cell matrix (6 sizes x 8 formats x quality {50,90} x interlaced {0,1} x threads {1,2,3,4,7}) on a native 24-thread host, comparing three builds: master 1792bd8, the initial #10 commit a8624a0, and the current branch. Sizes: 322x177, 720x486, 720x576, 1280x720, 1920x1080, 3840x2160. Formats: BGRA, BGRX, UYVY, YUY2, NV12, YV12, P216, PA16. Each cell hashes stream, decoded output and preview for a 2-frame textured sequence and a 1-frame solid 8x8 tile sequence (flat shortcut path). All 960 cells succeeded on all three builds.
+
+- **Current branch vs a8624a0 (initial #10 commit): all 960 cells identical** (stream, output, preview). This is the bit-exactness gate for every optimization commit after a8624a0.
+- **Current branch vs master 1792bd8 (8-bit): 162 of 720 cells differ**, all explained by #10 fixes already in a8624a0:
+  - 322x177 BGRA/BGRX/UYVY/YUY2 and 720x486/720x576 UYVY/YUY2: master has the odd-width row-tail write / conversion race; master itself is not thread-invariant there (32 non-invariant groups), current branch is thread-invariant on every cell (0 groups).
+  - 1920x1080 BGRX interlaced: output only, stream identical; the unused X byte is 255 in current (#10 BGRX fix) vs master's stale alpha-plane byte.
+- **Current branch vs master (16-bit): 120 of 240 cells differ** in decoded output from the approved 16-bit IDCT rounding fix; streams are identical except 1920x1080 interlaced, where the pre-existing partial-slice encoder history leak below propagates the decoded difference into the next frame's stream.
+
+### Bug found while running the matrix (pre-existing in master, still present)
+
+Partial-height frames can encode the same input frame differently depending on whether a decode happened before (because the last slice has PixelSize.height < 16):
+- Repro `leak2 1920 1080 1` (P216, q50): encode -> hash `2a16f0ac2cbecf1f`, load+decode, encode same input again -> hash `93a9e2cc9de3ff8e`. Master shows the same difference (`cc2ef61ba2f78528` after its decode).
+- Also differs: 64x486 BGRA progressive and interlaced, 64x1080 P216 interlaced, 320x486 P216 interlaced, 64x1080 BGRA interlaced. Identical: 64x576 interlaced (multiple of 16), 64x1080 BGRA progressive (decode of the initial flat padding happens to round-trip), 1280x720 P216 interlaced.
+- Cause: `VMX_EncodePlaneInternal256` / `_16` loop over `height = VMX_SLICE_HEIGHT` (16 rows), while the input conversion is called with `s->PixelSize` (for the last slice height < 16), so rows below the valid image area keep plane contents left by the previous decode (or the initial fill on a fresh instance). The bitstream is still deterministic for a fixed call sequence, so golden hashes pass, but it depends on decoder history instead of only the current input. Fixing it would change encoder output for partial-height frames vs master/golden and needs explicit approval.
+
 ## Notes / known limitations
 
 - ARM NEON kernels are untouched; ARM cross-compile (`aarch64-linux-gnu-g++ -c`) is checked for touched files. No ARM runtime available.
 - Flat-block probes cost ~1-2% encode on content with no flat blocks (per-pixel synthetic noise) and give 1.2-2.9x encode on flat/tiled/gradient/screen-like content; real clips (testsrc2) measured x2.22 on 8-bit.
 - The flat-block tables are built once per worker thread by running the production FDCT kernels, so they are bit-exact by construction; 8x8 solid-block frames cycling all 256 (8-bit) / 1024 (16-bit) values with differing neighbours and low-bit variants match the non-shortcut build byte for byte.
 - TSan on WSL2 kernels fails with "unexpected memory mapping" unless run under `setarch $(uname -m) -R` (or on a native kernel).
+- Header notes: `VMX_PAIR_AC_STEP2` handles up to 2 symbols (the 3-symbol prototype was reverted); the table's `count` is 0/1/2.
