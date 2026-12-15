@@ -21,6 +21,7 @@ The 16-bit IDCT rounding fix (#10) is the only approved difference from the old 
 | Flat 8x8 block-pair FDCT shortcut (#13, 8-bit) | `src/vmxcodec_avx2.cpp` | encode: flat x2.85, solid tiles x2.83, gradient x1.25, testsrc2 x2.22, noise x1.08; per-pixel-noise bench content total x0.994 (flat probe ~1.4% when nothing is flat) | 11715f2 |
 | 16-bit lockstep pair decode (#12) + 16-bit single-slice scratch/two-symbol path + tail clearing | `src/vmxcodec.cpp`, `src/vmxcodec_avx2.cpp/x86/arm` | P216/PA16 decode x1.02-1.12, total x1.00-1.06 over both hosts; 8-bit formats unchanged; pair path only reached at T>1 since T=1 schedules one slice per call, hence the single-slice rewrite | 411d246 |
 | Flat-block FDCT shortcut for 16-bit encode (P216/PA16) | `src/vmxcodec_avx2.cpp` | encode: flat x2.405, tiles x2.400, gradient x0.981, noise x0.995; textured bench total x0.999 | f80af0e |
+| Flat-block tiles AVX2==128 API regression case (BGRA/P216/PA16) | `tests/api_test.cpp` | guards both flat shortcuts against the 128-bit encoder | 22fda11 |
 
 ## Dropped (measured, do not repeat without a new angle)
 
