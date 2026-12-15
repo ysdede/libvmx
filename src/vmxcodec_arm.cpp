@@ -3754,6 +3754,16 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, pDst, dstStride, sz, 4);
 }
 
+void VMX_YUV4224ToBGRX(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+	//BGRX has no alpha plane. The BGRA converter reads 16 alpha bytes per 16 pixels and resets
+	//to the row start every line, so one opaque row with stride 0 makes every alpha 255.
+	BYTE* opaque = (BYTE*)malloc((size_t)sz.width + 64);
+	memset(opaque, 0xFF, (size_t)sz.width + 64);
+	VMX_YUV4224ToBGRA(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, opaque, 0, pDst, dstStride, sz, colorTable);
+	free(opaque);
+}
+
 float VMX_CalculatePSNR_128(BYTE* pImage1, BYTE* pImage2, int stride, int bytesPerPixel, VMX_SIZE sz)
 {
 	if (!pImage1) return 0;
