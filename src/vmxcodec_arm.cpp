@@ -1864,6 +1864,12 @@ void VMX_EncodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 #endif
 }
 
+// The direct-from-UYVY encoder is AVX2 only; NEON keeps converting to planar first.
+int VMX_EncodeSliceFromUYVY(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+	return 0;
+}
+
 void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 #if defined(AVX2)

@@ -1869,6 +1869,24 @@ void VMX_EncodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 #endif
 }
 
+// Encodes Y, U and V of one slice straight from packed UYVY when the AVX2 encoder can,
+// skipping VMX_UYVYToPlanar. Returns 0 (nothing done) when the caller must convert to planar first:
+// no AVX2, a partial slice (the rows below the image come from the plane buffer), or padded planes.
+int VMX_EncodeSliceFromUYVY(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+#if defined(AVX2)
+	if (instance->avx2 && size.height == VMX_SLICE_HEIGHT &&
+		instance->Planes[0].Stride == size.width &&
+		instance->Planes[1].Stride * 2 == size.width &&
+		instance->Planes[2].Stride == instance->Planes[1].Stride)
+	{
+		VMX_EncodeSliceFromUYVY256(instance, s, src, srcStride);
+		return 1;
+	}
+#endif
+	return 0;
+}
+
 void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 #if defined(AVX2)
