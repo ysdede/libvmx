@@ -26,6 +26,7 @@
 #include "vmxcodec.h"
 #include "thread_tasks.h"
 #include <thread>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <fstream>
@@ -961,16 +962,26 @@ void VMX_DecodePlanesPreview(VMX_INSTANCE* instance, bool alpha)
 
 inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 {
+	//Slices are handed out dynamically (one at a time) instead of a fixed split where the last thread
+	//also took the whole remainder (e.g. 2160p = 135 slices on 8 threads used to be 7x16 + 1x23).
+	//The calling thread also takes part, so only Threads-1 workers are woken.
+	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
-	int slicesPerThread = totalSlices / numThreads;
-	int count = slicesPerThread;
-	for (int i = 0; i < numThreads; i++)
+	std::atomic<int> nextSlice(0);
+	auto worker = [instance, totalSlices, &nextSlice] {
+		int i;
+		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+		{
+			VMX_DecodeSlices(instance, i, 1);
+		}
+	};
+	for (int i = 1; i < numThreads; i++)
 	{
-		if (i == numThreads - 1) count = totalSlices - (i * slicesPerThread);
-		instance->Tasks->tasks[i]->Push([instance, i, slicesPerThread, count] {VMX_DecodeSlices(instance, i * slicesPerThread, count); });
+		instance->Tasks->tasks[i]->Push(worker);
 	}
-	for (int i = 0; i < numThreads; i++)
+	worker();
+	for (int i = 1; i < numThreads; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
@@ -1730,16 +1741,26 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 }
 inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 {
+	//Slices are handed out dynamically (one at a time) instead of a fixed split where the last thread
+	//also took the whole remainder (e.g. 2160p = 135 slices on 8 threads used to be 7x16 + 1x23).
+	//The calling thread also takes part, so only Threads-1 workers are woken.
+	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
-	int slicesPerThread = totalSlices / numThreads;
-	int count = slicesPerThread;
-	for (int i = 0; i < numThreads; i++)
+	std::atomic<int> nextSlice(0);
+	auto worker = [instance, totalSlices, &nextSlice] {
+		int i;
+		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+		{
+			VMX_EncodeSlices(instance, i, 1);
+		}
+	};
+	for (int i = 1; i < numThreads; i++)
 	{
-		if (i == numThreads - 1) count = totalSlices - (i * slicesPerThread);
-		instance->Tasks->tasks[i]->Push([instance, i, slicesPerThread, count] { VMX_EncodeSlices(instance, i * slicesPerThread, count); });
+		instance->Tasks->tasks[i]->Push(worker);
 	}
-	for (int i = 0; i < numThreads; i++)
+	worker();
+	for (int i = 1; i < numThreads; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
