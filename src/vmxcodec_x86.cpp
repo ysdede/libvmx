@@ -1869,6 +1869,19 @@ void VMX_DecodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLI
 #endif
 }
 
+void VMX_DecodePlanePairInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
+{
+#if defined(AVX2)
+	if (instance->avx2)
+	{
+		VMX_DecodePlanePairInternal256(instance, pPlane, sA, sB);
+		return;
+	}
+#endif
+	VMX_DecodePlaneInternal(instance, pPlane, sA);
+	VMX_DecodePlaneInternal(instance, pPlane, sB);
+}
+
 void VMX_DecodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 #if defined(AVX2)

@@ -2249,6 +2249,30 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 
 	GolombZeroCodeLookup zeroLut;
 
+	//AC bit writer kept as (acc, cnt, sp): the low cnt bits of acc are pending (cnt < 8 after every flush).
+	//Each symbol is one shift/or into acc and one branchless 8-byte store, so the serial dependency per symbol is
+	//shl+or on acc and add+and on cnt (the original MSB-first Temp/BitsLeft writer chains ~8 dependent ops per symbol).
+	//The bytes produced are identical; state is converted back to Temp/BitsLeft for the final flush.
+	uint64_t acc = (dataAC.BitsLeft < VMX_BITSSIZE) ? (uint64_t)(dataAC.Temp >> dataAC.BitsLeft) : 0;
+	uint32_t cnt = VMX_BITSSIZE - dataAC.BitsLeft;
+	BYTE* sp = dataAC.StreamPos;
+	//cnt can be > 7 only if the caller left more than a byte pending; flush it so the invariant holds.
+	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7; }
+#define VMX_PUTBITS(code, len) { \
+		acc = (acc << (len)) | (uint64_t)(code); \
+		cnt += (len); \
+		uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); \
+		memcpy(sp, &o, 8); \
+		sp += cnt >> 3; \
+		cnt &= 7; \
+	}
+#define VMX_PUTZERORUN(n) { \
+		if (n) { \
+			uint32_t zb = 32 - __lzcnt(n); \
+			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+		} \
+	}
+
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 16)
@@ -2328,52 +2352,49 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 				_mm256_storeu2_m128i((__m128i*) & TempBlock2[56], (__m128i*) & TempBlock[56], a7);
 			}	
 
-			pos = TempBlock;
-			end = pos + 64;
-
-			for (int z = 0; z < 2; z++)
 			{
-				if (mIndex1)
+				short* half = TempBlock;
+				uint64_t m = mIndex1;
+				for (int z = 0; z < 2; z++)
 				{
-					nz = _tzcnt_u64(mIndex1);
-					numZeros += nz;
-					EncodeZeros(dataAC);
-					EmitBits32(dataAC);
-					EncodeValue(dataAC, pos[0]);
-					pos++;
-					mIndex1 >>= nz;
-					mIndex1 >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-					EmitBitsMax(dataAC);
-
-					while (1)
+					if (m)
 					{
-						if (mIndex1)
+						//First symbol of the half: the zero run carries over from earlier blocks (any length).
+						uint32_t p = (uint32_t)_tzcnt_u64(m);
+						m = _blsr_u64(m);
+						numZeros += p;
+						VMX_PUTZERORUN(numZeros);
+						short v = half[p];
+						VMX_PUTBITS((uint16_t)v, GolombLengthLut[v]);
+						uint32_t last = p;
+						while (m)
 						{
-							nz = _tzcnt_u64(mIndex1);
-							EncodeZerosSmall(dataAC);
-							EncodeValue(dataAC, pos[0]);
-							pos++;
-							mIndex1 >>= (nz + 1);
-							EmitBitsMax(dataAC);
+							p = (uint32_t)_tzcnt_u64(m);
+							m = _blsr_u64(m);
+							GolombZeroCodeLookup zl = GolombZeroCodeLut[p - last - 1];
+							last = p;
+							v = half[p];
+							uint32_t vl = GolombLengthLut[v];
+							VMX_PUTBITS(((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v, zl.length + vl);
 						}
-						else {
-							numZeros = end - pos;
-							break;
-						}
+						numZeros = 63 - last;
 					}
+					else {
+						numZeros += 64;
+					}
+					m = mIndex2;
+					half = TempBlock2;
 				}
-				else {
-					numZeros += end - pos;
-				}
-				mIndex1 = mIndex2;
-				pos = TempBlock2;
-				end = pos + 64;
-			}				
+			}
 		}
 		src += (7 * stride);
 	}
-	EncodeZeros(dataAC);
-	EmitBits32(dataAC);
+	if (numZeros) VMX_PUTZERORUN(numZeros);
+	dataAC.StreamPos = sp;
+	dataAC.BitsLeft = VMX_BITSSIZE - cnt;
+	dataAC.Temp = cnt ? (buffer_t)(acc << (64 - cnt)) : 0;
+#undef VMX_PUTBITS
+#undef VMX_PUTZERORUN
 	FlushRemainingBits(dataAC);
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
@@ -2693,6 +2714,178 @@ void VMX_DecodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 	s->DC = dataDC;
 }
 
+
+//Two-slice interleaved decode (bit-exact with VMX_DecodePlaneInternal256).
+//The AC Exp-Golomb decode is a serial chain (table lookup -> BitsLeft -> next lookup), about 10 cycles per symbol.
+//Slices are independent bitstreams, so decoding plane P of two slices in lockstep gives the CPU two independent
+//chains to overlap (the same idea as zstd's 4-stream Huffman decoder). To make lockstep possible the AC symbols
+//of each slice are first decoded into a flat coefficient buffer (block j at j*64), then DC + IDCT run per block.
+//Block "valid" flags reproduce exactly when the original loop entered a block, so IDCT/DC-broadcast choice is unchanged.
+#define VMX_PAIR_AC_STEP(D, P, C, F) { \
+	F[P >> 6] = 1; \
+	GolombLookup l = GolombLookupLut[(D.TempRead >> (D.BitsLeft - 12)) & 0xFFF]; \
+	if (l.length) \
+	{ \
+		D.BitsLeft -= l.length; \
+		C[P] = l.value; \
+		P += l.zeros; \
+	} \
+	else { \
+		buffer_t b, bc = 0, val; \
+		GETBITB(D, b); \
+		if (b) \
+		{ \
+			GETBITB(D, b); \
+			if (b) \
+			{ \
+				P++; \
+			} \
+			else { \
+				GETZEROSB(D, bc); \
+				bc += 2; \
+				GETBITSB_BMI(D, bc, val); \
+				P += val; \
+			} \
+		} \
+		else { \
+			GETZEROSB(D, bc); \
+			bc += 2; \
+			GETBITSB_BMI(D, bc, val); \
+			C[P] = GetIntFrom2MagSign((val - 1)); \
+			P++; \
+		} \
+	} \
+	RELOADBITS(D); \
+}
+
+struct VMX_PairScratch
+{
+	short* Coef[2] = { nullptr, nullptr };
+	BYTE* Flags[2] = { nullptr, nullptr };
+	int Blocks = 0;
+	~VMX_PairScratch() { for (int i = 0; i < 2; i++) { if (Coef[i]) _mm_free(Coef[i]); if (Flags[i]) _mm_free(Flags[i]); } }
+	void Ensure(int blocks)
+	{
+		if (blocks <= Blocks) return;
+		for (int i = 0; i < 2; i++)
+		{
+			if (Coef[i]) _mm_free(Coef[i]);
+			if (Flags[i]) _mm_free(Flags[i]);
+			Coef[i] = (short*)_mm_malloc((size_t)blocks * 64 * sizeof(short), 64);
+			Flags[i] = (BYTE*)_mm_malloc((size_t)blocks + 64, 64);
+		}
+		Blocks = blocks;
+	}
+};
+
+static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
+{
+	buffer_t b = 0;
+	buffer_t bc = 0;
+	buffer_t val = 0;
+	VMX_PLANE plane = *pPlane;
+	int height = VMX_SLICE_HEIGHT;
+	int shift = 0;
+	if (plane.Index == 0 || plane.Index == 3) shift = 128;
+	char* pDst = (char*)(plane.Data + s->Offset[plane.Index]);
+	int stride = plane.Stride;
+	int dcPred = 0;
+	int dcshift = instance->DCShift;
+	VMX_SLICE_DATA dataDC = s->DC;
+	unsigned short* matrix256 = instance->DecodeMatrix256;
+	unsigned short* matrix128 = instance->DecodeMatrix;
+	short* blk = coef;
+	BYTE* f = flags;
+	for (int y = 0; y < height; y += 8)
+	{
+		for (int x = 0; x < stride; x += 16)
+		{
+			short* TempBlockA = blk;
+			short* TempBlockB = blk + 64;
+			short* CurrentBlock = TempBlockA;
+			for (int z = 0; z < 2; z++)
+			{
+				GETBIT(dataDC, b);
+				if (b)
+				{
+					GETBIT(dataDC, b);
+				}
+				else {
+					GETZEROS(dataDC, bc);
+					bc += 2;
+					GETBITS(dataDC, bc, val);
+					CurrentBlock[0] = GetIntFrom2MagSign((val - 1));
+					CurrentBlock[0] = static_cast<short>(static_cast<int>(CurrentBlock[0]) * (1 << dcshift));
+				}
+				CurrentBlock[0] += dcPred;
+				dcPred = CurrentBlock[0];
+				CurrentBlock = TempBlockB;
+			}
+			if (f[0] == 0 && f[1] == 0)
+			{
+				_mm256_zeroupper();
+				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+			}
+			else if (f[0] == 0)
+			{
+				_mm256_zeroupper();
+				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
+				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockB, matrix128, (BYTE*)pDst + 8, stride, shift);
+			}
+			else if (f[1] == 0)
+			{
+				_mm256_zeroupper();
+				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockA, matrix128, (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+			}
+			else {
+				VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(TempBlockA, TempBlockB, matrix256, (BYTE*)pDst, stride, shift);
+			}
+			pDst += 16;
+			blk += 128;
+			f += 2;
+		}
+		pDst += (7 * stride);
+	}
+	REWINDOVERREAD(dataAC);
+	FLUSHREMAININGREADBITS(dataDC);
+	FLUSHREMAININGREADBITS(dataAC);
+	s->AC = dataAC;
+	s->DC = dataDC;
+}
+
+void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
+{
+	static thread_local VMX_PairScratch scratch;
+	int stride = pPlane->Stride;
+	int blocks = (stride >> 3) * (VMX_SLICE_HEIGHT >> 3);
+	scratch.Ensure(blocks);
+	short* cA = scratch.Coef[0];
+	short* cB = scratch.Coef[1];
+	BYTE* fA = scratch.Flags[0];
+	BYTE* fB = scratch.Flags[1];
+	memset(cA, 0, (size_t)blocks * 128);
+	memset(cB, 0, (size_t)blocks * 128);
+	memset(fA, 0, blocks);
+	memset(fB, 0, blocks);
+
+	VMX_SLICE_DATA dA = sA->AC;
+	VMX_SLICE_DATA dB = sB->AC;
+	buffer_t n = (buffer_t)blocks * 64;
+	buffer_t pA = 0;
+	buffer_t pB = 0;
+	while (pA < n && pB < n)
+	{
+		VMX_PAIR_AC_STEP(dA, pA, cA, fA);
+		VMX_PAIR_AC_STEP(dB, pB, cB, fB);
+	}
+	while (pA < n) VMX_PAIR_AC_STEP(dA, pA, cA, fA);
+	while (pB < n) VMX_PAIR_AC_STEP(dB, pB, cB, fB);
+
+	VMX_DecodePlaneTail256(instance, pPlane, sA, dA, pA - n, cA, fA);
+	VMX_DecodePlaneTail256(instance, pPlane, sB, dB, pB - n, cB, fB);
+}
 
 void VMX_DecodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {

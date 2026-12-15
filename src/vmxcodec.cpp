@@ -644,6 +644,32 @@ VMX_API void VMX_DecodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 }
 }
 
+//Decodes planes y,u,v(,a) of slices [startIndex, startIndex+count). Pairs of slices are decoded together
+//(see VMX_DecodePlanePairInternal) so the serial entropy chains of two independent bitstreams overlap.
+//Within one slice the planes stay in y,u,v,a order because they share one continuous AC/DC stream.
+static void VMX_DecodeSlicePlanes(VMX_INSTANCE* instance, int startIndex, int count, VMX_PLANE* y, VMX_PLANE* u, VMX_PLANE* v, VMX_PLANE* a)
+{
+	int i = startIndex;
+	int end = startIndex + count;
+	for (; i + 1 < end; i += 2)
+	{
+		VMX_SLICE_SET* sA = instance->Slices[i];
+		VMX_SLICE_SET* sB = instance->Slices[i + 1];
+		VMX_DecodePlanePairInternal(instance, y, sA, sB);
+		VMX_DecodePlanePairInternal(instance, u, sA, sB);
+		VMX_DecodePlanePairInternal(instance, v, sA, sB);
+		if (a) VMX_DecodePlanePairInternal(instance, a, sA, sB);
+	}
+	for (; i < end; i++)
+	{
+		VMX_SLICE_SET* s = instance->Slices[i];
+		VMX_DecodePlane(instance, y, s);
+		VMX_DecodePlane(instance, u, s);
+		VMX_DecodePlane(instance, v, s);
+		if (a) VMX_DecodePlane(instance, a, s);
+	}
+}
+
 void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 {
 	VMX_PLANE y = instance->Planes[0];
@@ -697,12 +723,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_UYVY:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -711,13 +735,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			break;
 		case VMX_IMAGE_UYVA:
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -727,12 +748,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_YUY2:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToYUY2(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -742,13 +761,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRA:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -759,12 +775,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRX:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_YUV4224ToBGRX(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -851,13 +865,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_UYVY:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -869,6 +881,7 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			sourceStrideA = instance->ImageStrideA << 1;
 			sliceStrideA = sourceStrideA * VMX_SLICE_HEIGHT;
 			interlacedOffsetA = -(instance->ImageStrideA * (instance->AlignedHeight - 1));
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
@@ -876,10 +889,6 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					offset = interlacedOffset; 
 					offsetA = interlacedOffsetA;
 				}
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -889,13 +898,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_YUY2:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToYUY2(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -905,14 +912,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRA:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -923,13 +927,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRX:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_YUV4224ToBGRX(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -1001,9 +1003,10 @@ inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 	std::atomic<int> nextSlice(0);
 	auto worker = [instance, totalSlices, &nextSlice] {
 		int i;
-		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+		//Two slices per grab: the 8-bit paths decode them as an interleaved pair.
+		while ((i = nextSlice.fetch_add(2, std::memory_order_relaxed)) < totalSlices)
 		{
-			VMX_DecodeSlices(instance, i, 1);
+			VMX_DecodeSlices(instance, i, (totalSlices - i) < 2 ? 1 : 2);
 		}
 	};
 	for (int i = 1; i < workers; i++)
