@@ -2269,8 +2269,10 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 		cnt &= 7; \
 	}
 #define VMX_PUTZERORUN(n) { \
-		uint32_t zb = 32 - __lzcnt(n); \
-		VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+		if (n) { \
+			uint32_t zb = 32 - __lzcnt(n); \
+			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+		} \
 	}
 
 	for (int y = 0; y < height; y += 8)
