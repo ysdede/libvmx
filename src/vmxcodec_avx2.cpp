@@ -27,6 +27,14 @@
 #include "vmxcodec_avx2.h"
 #include <fstream>
 
+#if defined(_MSC_VER)
+#define VMX_ALWAYS_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define VMX_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define VMX_ALWAYS_INLINE inline
+#endif
+
 /// X86 Compilation Notes:
 /// This file requires AVX2. 
 /// To ensure broad compatibility it should be the only one compiled with the AVX2 flag, with all others with SSE4.2
@@ -1107,7 +1115,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256_16(short* srca, short* srcb, unsigned shor
 }
 
 //Forward DCT8x8 + Quantize + ZigZag
-void VMX_FDCT_8X8_QUANT_ZIG_256(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
+static VMX_ALWAYS_INLINE void VMX_FDCT_8X8_QUANT_ZIG_256_Inline(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
 
 	// Load input
 	__m128i iin0 = _mm_loadu_si128((__m128i*) & src[0]);
@@ -1656,11 +1664,17 @@ void VMX_FDCT_8X8_QUANT_ZIG_256(const BYTE* src, int stride, unsigned short* mat
 	*out7 = in7;
 }
 
+//Exported entry points for the kernel tests; the encode plane loops call the
+//always-inline copies so the eight output vectors never round-trip through memory.
+void VMX_FDCT_8X8_QUANT_ZIG_256(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
+	VMX_FDCT_8X8_QUANT_ZIG_256_Inline(src, stride, matrix, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+}
+
 
 
 
 //Forward DCT8x8 + Quantize + ZigZag for 16bit input
-void VMX_FDCT_8X8_QUANT_ZIG_256_16(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
+static VMX_ALWAYS_INLINE void VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
 
 	// Load input
 	__m256i in0 = _mm256_loadu_si256((__m256i*) & src[0]);
@@ -2210,6 +2224,10 @@ void VMX_FDCT_8X8_QUANT_ZIG_256_16(const BYTE* src, int stride, unsigned short* 
 	*out7 = in7;
 }
 
+void VMX_FDCT_8X8_QUANT_ZIG_256_16(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
+	VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+}
+
 void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -2281,7 +2299,7 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 		{
 
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_256(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			VMX_FDCT_8X8_QUANT_ZIG_256_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 			src += 16;
 
 			__m256i b0, b2,b4, b6;
@@ -2451,7 +2469,7 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 		{
 
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_256_16(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 			src += 32;
 
 			__m256i b0, b2, b4, b6;
