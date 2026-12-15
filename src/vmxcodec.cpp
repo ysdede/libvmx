@@ -957,7 +957,8 @@ void VMX_DecodePlanesPreview(VMX_INSTANCE* instance, bool alpha)
 	};
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
-	if (numThreads <= 1 || totalSlices <= 1)
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
 	{
 		for (int i = 0; i < totalSlices; i++) decodeSlice(i);
 		return;
@@ -972,12 +973,12 @@ void VMX_DecodePlanesPreview(VMX_INSTANCE* instance, bool alpha)
 			decodeSlice(i);
 		}
 	};
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Push(worker);
 	}
 	worker();
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
@@ -991,6 +992,12 @@ inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i++) VMX_DecodeSlices(instance, i, 1);
+		return;
+	}
 	std::atomic<int> nextSlice(0);
 	auto worker = [instance, totalSlices, &nextSlice] {
 		int i;
@@ -999,12 +1006,12 @@ inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 			VMX_DecodeSlices(instance, i, 1);
 		}
 	};
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Push(worker);
 	}
 	worker();
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
@@ -1766,6 +1773,12 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i++) VMX_EncodeSlices(instance, i, 1);
+		return;
+	}
 	std::atomic<int> nextSlice(0);
 	auto worker = [instance, totalSlices, &nextSlice] {
 		int i;
@@ -1774,12 +1787,12 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 			VMX_EncodeSlices(instance, i, 1);
 		}
 	};
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Push(worker);
 	}
 	worker();
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}

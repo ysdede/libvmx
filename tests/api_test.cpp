@@ -166,8 +166,9 @@ struct RunResult {
 
 static RunResult run_roundtrip(int w, int h, Fmt fmt, int threads, bool disableAvx2,
                                int interlaced, int quality, int dcshift, int frames,
-                               bool previewOnly = false) {
-    VMX_INSTANCE* inst = VMX_Create({w, h}, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709);
+                               bool previewOnly = false,
+                               VMX_COLORSPACE colorSpace = VMX_COLORSPACE_BT709) {
+    VMX_INSTANCE* inst = VMX_Create({w, h}, VMX_PROFILE_OMT_HQ, colorSpace);
     if (!inst) return {0, 0, 0, false, 0};
     VMX_SetThreads(inst, threads);
     if (disableAvx2) inst->avx2 = 0;
@@ -285,7 +286,7 @@ static void test_create_and_param_checks() {
 
 static void test_roundtrip_matrix() {
     struct Dim { int w, h; int frames; };
-    const Dim dims[] = {{16, 16, 1}, {18, 16, 1}, {30, 18, 1}, {64, 32, 1}, {322, 178, 1}, {640, 360, 1}};
+    const Dim dims[] = {{16, 16, 1}, {18, 16, 1}, {30, 18, 1}, {64, 32, 1}, {322, 178, 1}, {322, 177, 1}, {640, 360, 1}};
     for (const Dim& d : dims) {
         for (Fmt f : kAllFormats) {
             RunResult r1 = run_roundtrip(d.w, d.h, f, 1, false, 0, 80, 0, d.frames);
@@ -306,11 +307,22 @@ static void test_roundtrip_matrix() {
     RunResult a = run_roundtrip(1920, 1080, Fmt::BGRA, 1, false, 0, 80, 0, 1);
     RunResult b = run_roundtrip(1920, 1080, Fmt::BGRA, 4, false, 0, 80, 0, 1);
     expect(a.ok && b.ok && a.stream == b.stream && a.out == b.out && a.preview == b.preview, "1920x1080 BGRA 1T/4T bit-exact");
+    // Threads > slice count: 322x178 has 12 slices, so 16 threads must cap workers
+    // without changing output or deadlocking the task pool.
+    RunResult c1 = run_roundtrip(322, 178, Fmt::BGRX, 1, false, 0, 80, 0, 1);
+    RunResult c16 = run_roundtrip(322, 178, Fmt::BGRX, 16, false, 0, 80, 0, 1);
+    expect(c1.ok && c16.ok && c1.stream == c16.stream && c1.out == c16.out && c1.preview == c16.preview,
+           "threads > slices preview/encode/decode bit-exact");
+    // BT601 color tables and interlaced odd-height/format coverage.
+    RunResult bt1 = run_roundtrip(320, 180, Fmt::BGRA, 1, false, 0, 80, 0, 1, false, VMX_COLORSPACE_BT601);
+    RunResult bt4 = run_roundtrip(320, 180, Fmt::BGRA, 4, false, 0, 80, 0, 1, false, VMX_COLORSPACE_BT601);
+    expect(bt1.ok && bt4.ok && bt1.stream == bt4.stream && bt1.out == bt4.out && bt1.preview == bt4.preview,
+           "BT601 1T/4T bit-exact");
 }
 
 static void test_interlaced() {
     const int heights[] = {480, 576, 1080};
-    const Fmt fmts[] = {Fmt::BGRA, Fmt::UYVY, Fmt::P216, Fmt::PA16};
+    const Fmt fmts[] = {Fmt::BGRA, Fmt::BGRX, Fmt::UYVY, Fmt::YUY2, Fmt::NV12, Fmt::YV12, Fmt::P216, Fmt::PA16};
     for (int h : heights) {
         for (Fmt f : fmts) {
             RunResult r1 = run_roundtrip(64, h, f, 1, false, 1, 80, 0, 1);
@@ -352,7 +364,7 @@ static void test_encoding_modes() {
 static void test_preview_apis() {
     // Preview APIs must agree between a full stream and its DC-only prefix,
     // for all preview output formats and for a non-32-aligned width.
-    const int widths[] = {320, 322};
+    const int widths[] = {16, 18, 320, 322};
     for (int w : widths) {
         const int h = 176;
         VMX_INSTANCE* full = VMX_Create({w, h}, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709);
@@ -397,6 +409,11 @@ static void test_preview_apis() {
             expect(ea == VMX_ERR_OK && eb == VMX_ERR_OK && a == b,
                    (std::string("preview API full vs prefix ") + sp.name).c_str());
         }
+        // Exact minimum BGRA/BGRX stride must succeed (the previous check only tested stride-1 failure).
+        std::vector<BYTE> exact(static_cast<size_t>(pw * 4) * ph + 64, 0);
+        expect(VMX_DecodePreviewBGRA(pre, exact.data(), pw * 4) == VMX_ERR_OK, "preview BGRA exact stride");
+        std::fill(exact.begin(), exact.end(), 0);
+        expect(VMX_DecodePreviewBGRX(pre, exact.data(), pw * 4) == VMX_ERR_OK, "preview BGRX exact stride");
         // Preview BGRX must force alpha to 255.
         std::vector<BYTE> bgra(static_cast<size_t>(pw * 4 + 64) * ph + 4096, 0);
         std::vector<BYTE> bgrx(bgra.size(), 0);
