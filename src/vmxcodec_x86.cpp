@@ -1885,6 +1885,38 @@ void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 #endif
 }
 
+//Copies what is left of a plane row (at most n bytes, never past the row's stride) into a
+//zeroed scratch block, so a converter can run its full-width vector loads on the last, partial
+//group without reading the next row, which another thread may still be decoding.
+static inline BYTE* VMX_RowTail(const BYTE* p, int room, BYTE* tmp, int n)
+{
+	memset(tmp, 0, n);
+	if (room > n) room = n;
+	if (room > 0) memcpy(tmp, p, room);
+	return tmp;
+}
+
+//Stores the last, partial 32-pixel group of a packed 4:2:2 row. The full-width vector stores
+//would run past the end of the plane row into the next row, which can belong to a slice that
+//another thread is converting or encoding. Only the bytes that lie inside this row's stride
+//are written, so the plane contents match a single-threaded run.
+static inline void VMX_StorePackedTail(BYTE* pY, __m128i y1, __m128i y2, int yRoom, BYTE* pU, __m128i u, int uRoom, BYTE* pV, __m128i v, int vRoom)
+{
+	alignas(16) BYTE ty[32];
+	alignas(16) BYTE tu[16];
+	alignas(16) BYTE tv[16];
+	_mm_store_si128((__m128i*)&ty[0], y1);
+	_mm_store_si128((__m128i*)&ty[16], y2);
+	_mm_store_si128((__m128i*)tu, u);
+	_mm_store_si128((__m128i*)tv, v);
+	if (yRoom > 32) yRoom = 32;
+	if (uRoom > 16) uRoom = 16;
+	if (vRoom > 16) vRoom = 16;
+	if (yRoom > 0) memcpy(pY, ty, yRoom);
+	if (uRoom > 0) memcpy(pU, tu, uRoom);
+	if (vRoom > 0) memcpy(pV, tv, vRoom);
+}
+
 void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
 	BYTE* alignedSrc;
@@ -1899,9 +1931,10 @@ void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 	__m128i yShuffle = _mm_set_epi8(15, 11, 7, 3, 13, 9, 5, 1, 14, 12, 10, 8, 6, 4, 2, 0);
 
+	const int rowBytes = size.width * 2;
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
 			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
 			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
@@ -1916,19 +1949,24 @@ void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
 			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
 
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
 			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
 			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
 
 			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
 			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
 
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
+			if (x + 64 <= rowBytes)
+			{
+				_mm_storeu_si128((__m128i*) & pY[0], y1);
+				_mm_storeu_si128((__m128i*) & pY[16], y2);
+				_mm_storeu_si128((__m128i*) & pU[0], u);
+				_mm_storeu_si128((__m128i*) & pV[0], v);
+			}
+			else
+			{
+				VMX_StorePackedTail(pY, y1, y2, ystride - (x >> 1), pU, u, ustride - (x >> 2), pV, v, vstride - (x >> 2));
+			}
+			pY += 32;
 			pU += 16;
 			pV += 16;
 		}
@@ -1974,9 +2012,10 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 	__m128i yShuffle = _mm_set_epi8(14, 10, 6, 2, 12, 8, 4, 0, 15, 13, 11, 9, 7, 5, 3, 1);
 
+	const int rowBytes = size.width * 2;
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		for (int x = 0; x < rowBytes; x += 64)
 		{
 			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
 			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
@@ -1991,19 +2030,24 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
 			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
 
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
 			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
 			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
 
 			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
 			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
 
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
+			if (x + 64 <= rowBytes)
+			{
+				_mm_storeu_si128((__m128i*) & pY[0], y1);
+				_mm_storeu_si128((__m128i*) & pY[16], y2);
+				_mm_storeu_si128((__m128i*) & pU[0], u);
+				_mm_storeu_si128((__m128i*) & pV[0], v);
+			}
+			else
+			{
+				VMX_StorePackedTail(pY, y1, y2, ystride - (x >> 1), pU, u, ustride - (x >> 2), pV, v, vstride - (x >> 2));
+			}
+			pY += 32;
 			pU += 16;
 			pV += 16;
 		}
@@ -2102,8 +2146,15 @@ void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x+=64)
+		for (int x = 0; x < (size.width * 2); x += 64)
 		{
+			alignas(16) BYTE tY[32], tU[16], tV[16];
+			if (x + 64 > size.width * 2)
+			{
+				pY = VMX_RowTail(pY, ystride - (x >> 1), tY, 32);
+				pU = VMX_RowTail(pU, ustride - (x >> 2), tU, 16);
+				pV = VMX_RowTail(pV, vstride - (x >> 2), tV, 16);
+			}
 			__m128i y1 = _mm_loadu_si128((__m128i*) & pY[0]);
 			pY += 16;
 			__m128i y2 = _mm_loadu_si128((__m128i*) & pY[0]);
@@ -2279,6 +2330,13 @@ void VMX_PlanarToYUY2(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 	{
 		for (int x = 0; x < (size.width * 2); x += 64)
 		{
+			alignas(16) BYTE tY[32], tU[16], tV[16];
+			if (x + 64 > size.width * 2)
+			{
+				pY = VMX_RowTail(pY, ystride - (x >> 1), tY, 32);
+				pU = VMX_RowTail(pU, ustride - (x >> 2), tU, 16);
+				pV = VMX_RowTail(pV, vstride - (x >> 2), tV, 16);
+			}
 			__m128i y1 = _mm_loadu_si128((__m128i*) & pY[0]);
 			pY += 16;
 			__m128i y2 = _mm_loadu_si128((__m128i*) & pY[0]);
@@ -3563,7 +3621,22 @@ static void VMX_BGRAToYUV4224_128(BYTE* pSrc, int srcStride, BYTE* pDstY, int iS
 	{
 		for (int x = 0; x < width; x += 16)
 		{
-			VMX_ConvertBGRABlock(mInput, pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
+			if (x + 16 <= width)
+			{
+				VMX_ConvertBGRABlock(mInput, pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
+			}
+			else
+			{
+				//Last, partial group: the 16-byte stores would run past the end of the plane row into
+				//the next row, which can belong to another thread's slice. Keep only what fits in the stride.
+				alignas(16) BYTE ty[16], tu[16], tv[16], ta[16];
+				VMX_ConvertBGRABlock(mInput, ty, tu, tv, ta, colorTables[0], colorTables[1], colorTables[2]);
+				int yRoom = iStrideY - x, uRoom = iStrideU - (x >> 1), vRoom = iStrideV - (x >> 1), aRoom = iStrideA - x;
+				memcpy(pY, ty, yRoom < 16 ? yRoom : 16);
+				memcpy(pU, tu, uRoom < 8 ? uRoom : 8);
+				memcpy(pV, tv, vRoom < 8 ? vRoom : 8);
+				memcpy(pA, ta, aRoom < 16 ? aRoom : 16);
+			}
 			mInput += 4;
 			pY += 16;
 			pU += 8;
@@ -3665,6 +3738,14 @@ static void VMX_YUV4224ToBGRA_128(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iS
 		BYTE* d = aDst;
 		for (int x = 0; x < width; x += 16)
 		{
+			alignas(16) BYTE tY[16], tU[8], tV[8], tA[16];
+			if (x + 16 > width)
+			{
+				pY = VMX_RowTail(pY, iStrideY - x, tY, 16);
+				pU = VMX_RowTail(pU, iStrideU - (x >> 1), tU, 8);
+				pV = VMX_RowTail(pV, iStrideV - (x >> 1), tV, 8);
+				pA = VMX_RowTail(pA, iStrideA - x, tA, 16);
+			}
 
 			//Load 16 pixels from Y plane, 8 pixels each from U and V
 			__m128i yLine = _mm_loadu_si128((__m128i*)pY);
