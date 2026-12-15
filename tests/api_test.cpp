@@ -124,6 +124,44 @@ static void fill_input(std::vector<BYTE>& buf, int w, int h, Fmt fmt, int frame)
     }
 }
 
+//Solid 8x8 tiles with differing neighbours: exercises the AVX2 flat-block FDCT shortcuts
+//(8-bit BGRA/BGRX and 16-bit P216/PA16 planes, including values with non-zero low bits).
+static void fill_flat_tiles(std::vector<BYTE>& buf, int w, int h, Fmt fmt, int frame) {
+    if (fmt == Fmt::BGRA || fmt == Fmt::BGRX) {
+        for (int by = 0; by < h / 8; ++by) for (int bx = 0; bx < w / 8; ++bx) {
+            BYTE v0 = static_cast<BYTE>((bx * 13 + by * 29 + frame * 7) & 255);
+            BYTE v1 = static_cast<BYTE>((bx * 53 + by * 11 + frame * 3) & 255);
+            for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+                size_t i = (static_cast<size_t>(by * 8 + y) * w + bx * 8 + x) * 4;
+                buf[i] = v0; buf[i + 1] = v1; buf[i + 2] = static_cast<BYTE>((v0 * 3 + v1 * 5) & 255); buf[i + 3] = 255;
+            }
+        }
+        return;
+    }
+    if (fmt != Fmt::P216 && fmt != Fmt::PA16) return;
+    unsigned short* p = reinterpret_cast<unsigned short*>(buf.data());
+    for (int by = 0; by < h / 8; ++by) for (int bx = 0; bx < w / 8; ++bx) {
+        unsigned short yv = static_cast<unsigned short>(((((bx * 13 + by * 29 + frame * 7) & 1023) << 6) | ((bx * 7 + by) & 63)));
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
+            p[static_cast<size_t>(by * 8 + y) * w + bx * 8 + x] = yv;
+    }
+    unsigned short* uv = p + static_cast<size_t>(w) * h;
+    for (int by = 0; by < h / 8; ++by) for (int bx = 0; bx < w / 16; ++bx) {
+        unsigned short uval = static_cast<unsigned short>(((((bx * 53 + by * 11 + frame * 3) & 1023) << 6) | ((bx + by) & 63)));
+        unsigned short vval = static_cast<unsigned short>(((((bx * 31 + by * 17 + frame * 5) & 1023) << 6) | ((bx * 3 + by) & 63)));
+        for (int y = 0; y < 8; ++y) for (int x = 0; x < 16; ++x)
+            uv[static_cast<size_t>(by * 8 + y) * w + bx * 16 + x] = (x & 1) ? vval : uval;
+    }
+    if (fmt == Fmt::PA16) {
+        unsigned short* a = p + static_cast<size_t>(w) * h * 2;
+        for (int by = 0; by < h / 8; ++by) for (int bx = 0; bx < w / 8; ++bx) {
+            unsigned short av = static_cast<unsigned short>(((((bx * 41 + by * 23 + frame * 9) & 1023) << 6) | ((bx + by * 5) & 63)));
+            for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x)
+                a[static_cast<size_t>(by * 8 + y) * w + bx * 8 + x] = av;
+        }
+    }
+}
+
 static VMX_ERR encode_frame(VMX_INSTANCE* inst, Fmt fmt, int w, int h, int interlaced, std::vector<BYTE>& input) {
     switch (fmt) {
     case Fmt::BGRA: return VMX_EncodeBGRA(inst, input.data(), w * 4, interlaced);
@@ -167,7 +205,8 @@ struct RunResult {
 static RunResult run_roundtrip(int w, int h, Fmt fmt, int threads, bool disableAvx2,
                                int interlaced, int quality, int dcshift, int frames,
                                bool previewOnly = false,
-                               VMX_COLORSPACE colorSpace = VMX_COLORSPACE_BT709) {
+                               VMX_COLORSPACE colorSpace = VMX_COLORSPACE_BT709,
+                               bool flatTiles = false) {
     VMX_INSTANCE* inst = VMX_Create({w, h}, VMX_PROFILE_OMT_HQ, colorSpace);
     if (!inst) return {0, 0, 0, false, 0};
     VMX_SetThreads(inst, threads);
@@ -189,6 +228,7 @@ static RunResult run_roundtrip(int w, int h, Fmt fmt, int threads, bool disableA
 
     for (int f = 0; f < frames && ok; ++f) {
         fill_input(input, w, h, fmt, f);
+        if (flatTiles) fill_flat_tiles(input, w, h, fmt, f);
         if (encode_frame(inst, fmt, w, h, interlaced, input) != VMX_ERR_OK) { ok = false; break; }
         int n = VMX_SaveTo(inst, wire.data(), static_cast<int>(wire.size()));
         if (n <= 0) { ok = false; break; }
@@ -305,6 +345,14 @@ static void test_roundtrip_matrix() {
             expect(rp.ok && rp.preview == r1.preview,
                    (std::string("preview-only bit-exact ") + fmt_name(f)).c_str());
         }
+    }
+    // Flat 8x8 blocks with differing neighbours: exercises the AVX2 flat-block FDCT shortcuts
+    // on both the 8-bit and 16-bit encode paths against the 128-bit reference encoder.
+    for (Fmt f : {Fmt::BGRA, Fmt::P216, Fmt::PA16}) {
+        RunResult fa = run_roundtrip(64, 32, f, 1, false, 0, 80, 0, 2, false, VMX_COLORSPACE_BT709, true);
+        RunResult fb = run_roundtrip(64, 32, f, 1, true, 0, 80, 0, 2, false, VMX_COLORSPACE_BT709, true);
+        expect(fa.ok && fb.ok && fa.stream == fb.stream && fa.out == fb.out && fa.preview == fb.preview,
+               (std::string("flat-block bit-exact ") + fmt_name(f)).c_str());
     }
     // 1920x1080 one frame: catches slice-count/threading paths and stride 1920.
     RunResult a = run_roundtrip(1920, 1080, Fmt::BGRA, 1, false, 0, 80, 0, 1);
