@@ -2228,6 +2228,70 @@ void VMX_FDCT_8X8_QUANT_ZIG_256_16(const BYTE* src, int stride, unsigned short* 
 	VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
+//Flat-block shortcut: an 8x8 block whose 64 pixels are all equal has a forward DCT result that depends only on
+//that value, the quantization matrix and addVal. The table below is filled by running the real
+//VMX_FDCT_8X8_QUANT_ZIG_256 kernel on flat input for every value, so the shortcut is bit-exact by construction.
+//A value is used only if its FDCT output has no non-zero AC coefficient; otherwise the full path runs.
+//The table is cached per thread and rebuilt whenever the matrix contents change.
+struct VMX_FlatDCTable {
+	unsigned short matrix[VMX_ENCODE_MATRIX_COUNT * 2];
+	short dc[2][256];
+	uint8_t ok[2][256];
+	int valid;
+};
+
+static void VMX_BuildFlatDCTable(VMX_FlatDCTable* t, const unsigned short* matrix)
+{
+	memcpy(t->matrix, matrix, sizeof(t->matrix));
+	alignas(32) BYTE blk[8 * 16];
+	for (int a = 0; a < 2; a++)
+	{
+		short addVal = a ? -128 : 0;
+		for (int v = 0; v < 256; v++)
+		{
+			memset(blk, v, sizeof(blk));
+			__m256i r[8];
+			VMX_FDCT_8X8_QUANT_ZIG_256(blk, 16, (unsigned short*)matrix, addVal, &r[0], &r[1], &r[2], &r[3], &r[4], &r[5], &r[6], &r[7]);
+			alignas(32) short o[128];
+			for (int i = 0; i < 8; i++) _mm256_store_si256((__m256i*) & o[i * 16], r[i]);
+			int ok = 1;
+			for (int i = 0; i < 128; i++)
+			{
+				if (i == 0 || i == 8) continue;
+				if (o[i]) ok = 0;
+			}
+			if (o[0] != o[8]) ok = 0;
+			t->dc[a][v] = o[0];
+			t->ok[a][v] = (uint8_t)ok;
+		}
+	}
+	t->valid = 1;
+}
+
+static inline const VMX_FlatDCTable* VMX_GetFlatDCTable(const unsigned short* matrix)
+{
+	static thread_local VMX_FlatDCTable table;
+	if (!table.valid || memcmp(table.matrix, matrix, sizeof(table.matrix)) != 0)
+	{
+		VMX_BuildFlatDCTable(&table, matrix);
+	}
+	return &table;
+}
+
+//True if both 8x8 blocks of the 16x8 pair at src are flat (each block's 64 pixels equal).
+static inline bool VMX_IsFlatPair8(const BYTE* src, int stride)
+{
+	__m128i r0 = _mm_loadu_si128((const __m128i*)src);
+	__m128i b = _mm_shuffle_epi8(r0, _mm_set_epi8(8, 8, 8, 8, 8, 8, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0));
+	__m128i x = _mm_xor_si128(r0, b);
+	if (!_mm_testz_si128(x, x)) return false; //cheap early exit for textured content
+	for (int i = 1; i < 8; i++)
+	{
+		x = _mm_or_si128(x, _mm_xor_si128(_mm_loadu_si128((const __m128i*)(src + i * stride)), b));
+	}
+	return _mm_testz_si128(x, x) != 0;
+}
+
 void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -2262,6 +2326,8 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 	if (plane.Index == 0 || plane.Index == 3) addVal = -128;
 
 	unsigned short* matrix = instance->EncodeMatrix256;
+	const VMX_FlatDCTable* flat = VMX_GetFlatDCTable(matrix);
+	const int flatIdx = addVal ? 1 : 0;
 
 	short* pos = TempBlock;
 	short* end;
@@ -2297,6 +2363,30 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
+
+			if (VMX_IsFlatPair8(src, stride))
+			{
+				BYTE va = src[0];
+				BYTE vb = src[8];
+				if (flat->ok[flatIdx][va] && flat->ok[flatIdx][vb])
+				{
+					src += 16;
+					dc1 = flat->dc[flatIdx][va];
+					dc1 += dcround;
+					dc1 >>= dcshift;
+					dc2 = flat->dc[flatIdx][vb];
+					dc2 += dcround;
+					dc2 >>= dcshift;
+
+					EncodeDC(dataDC, (dc1 - dcPred));
+					dcPred = dc1;
+					EncodeDC(dataDC, (dc2 - dcPred));
+					dcPred = dc2;
+					EmitBitsMax(dataDC);
+					numZeros += 128;
+					continue;
+				}
+			}
 
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
 			VMX_FDCT_8X8_QUANT_ZIG_256_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
