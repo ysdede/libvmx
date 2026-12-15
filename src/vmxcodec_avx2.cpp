@@ -27,6 +27,19 @@
 #include "vmxcodec_avx2.h"
 #include <fstream>
 
+// Everything in this file runs only when the CPU reports both AVX2 and BMI2
+// (see the checks that set instance->avx2), so let the compiler use the BMI2
+// shift instructions (shlx/shrx/sarx). They take the count in any register and
+// do not touch the flags, which shortens the bit writer and reader loops.
+#if defined(__clang__)
+#pragma clang attribute push (__attribute__((target("bmi2"))), apply_to = function)
+#define VMX_AVX2_BMI2_PUSHED 1
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("bmi2")
+#define VMX_AVX2_BMI2_PUSHED 1
+#endif
+
 /// X86 Compilation Notes:
 /// This file requires AVX2. 
 /// To ensure broad compatibility it should be the only one compiled with the AVX2 flag, with all others with SSE4.2
@@ -2997,4 +3010,12 @@ void VMX_YUV4224ToBGRA_256(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU,
 		pDst += dstStride;
 	}
 }
+#endif
+
+#if defined(VMX_AVX2_BMI2_PUSHED)
+#if defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
 #endif
