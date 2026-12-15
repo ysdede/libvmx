@@ -688,38 +688,85 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		{
 		case VMX_IMAGE_P216:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane16(instance, &y, s);
-				VMX_DecodePlane16(instance, &u, s);
-				VMX_DecodePlane16(instance, &v, s);
-				VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2,
-					instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					s->PixelSize);
+				int i = startIndex;
+				int end = startIndex + count;
+				for (; i + 1 < end; i += 2)
+				{
+					VMX_SLICE_SET* sA = instance->Slices[i];
+					VMX_SLICE_SET* sB = instance->Slices[i + 1];
+					VMX_DecodePlanePairInternal16(instance, &y, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
+					for (int j = i; j < i + 2; j++)
+					{
+						VMX_SLICE_SET* s = instance->Slices[j];
+						VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+							u.Data + s->Offset16[1], u.Stride * 2,
+							v.Data + s->Offset16[2], v.Stride * 2,
+							instance->ImageData + (j * sliceStride), instance->ImageStride,
+							instance->ImageDataU + (j * sliceStrideU), instance->ImageStrideU,
+							s->PixelSize);
+					}
+				}
+				for (; i < end; i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					VMX_DecodePlane16(instance, &y, s);
+					VMX_DecodePlane16(instance, &u, s);
+					VMX_DecodePlane16(instance, &v, s);
+					VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2,
+						instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						s->PixelSize);
+				}
 			}
 			break;
 		case VMX_IMAGE_PA16:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane16(instance, &y, s);
-				VMX_DecodePlane16(instance, &u, s);
-				VMX_DecodePlane16(instance, &v, s);
-				VMX_DecodePlane16(instance, &a, s);
-				VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2,
-					instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					s->PixelSize);
-				VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
-					instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+				int i = startIndex;
+				int end = startIndex + count;
+				for (; i + 1 < end; i += 2)
+				{
+					VMX_SLICE_SET* sA = instance->Slices[i];
+					VMX_SLICE_SET* sB = instance->Slices[i + 1];
+					VMX_DecodePlanePairInternal16(instance, &y, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &a, sA, sB);
+					for (int j = i; j < i + 2; j++)
+					{
+						VMX_SLICE_SET* s = instance->Slices[j];
+						VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+							u.Data + s->Offset16[1], u.Stride * 2,
+							v.Data + s->Offset16[2], v.Stride * 2,
+							instance->ImageData + (j * sliceStride), instance->ImageStride,
+							instance->ImageDataU + (j * sliceStrideU), instance->ImageStrideU,
+							s->PixelSize);
+						VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+							instance->ImageDataA + (j * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+					}
+				}
+				for (; i < end; i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					VMX_DecodePlane16(instance, &y, s);
+					VMX_DecodePlane16(instance, &u, s);
+					VMX_DecodePlane16(instance, &v, s);
+					VMX_DecodePlane16(instance, &a, s);
+					VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2,
+						instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						s->PixelSize);
+					VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+						instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+				}
 			}
 			break;
 		case VMX_IMAGE_UYVY:
