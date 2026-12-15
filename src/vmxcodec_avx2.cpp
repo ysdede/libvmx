@@ -3205,10 +3205,23 @@ struct VMX_PairScratch
 			if (Flags[i]) _mm_free(Flags[i]);
 			Coef[i] = (short*)_mm_malloc((size_t)blocks * 64 * sizeof(short), 64);
 			Flags[i] = (BYTE*)_mm_malloc((size_t)blocks + 64, 64);
+			//Zero once at allocation: the tail clears every block it touches, so the
+			//buffers stay zero between calls without a per-call memset.
+			memset(Coef[i], 0, (size_t)blocks * 64 * sizeof(short));
+			memset(Flags[i], 0, (size_t)blocks + 64);
 		}
 		Blocks = blocks;
 	}
 };
+
+static inline void VMX_ClearCoefBlock256(short* block)
+{
+	const __m256i zero = _mm256_setzero_si256();
+	_mm256_storeu_si256((__m256i*)(block + 0), zero);
+	_mm256_storeu_si256((__m256i*)(block + 16), zero);
+	_mm256_storeu_si256((__m256i*)(block + 32), zero);
+	_mm256_storeu_si256((__m256i*)(block + 48), zero);
+}
 
 static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
 {
@@ -3258,22 +3271,32 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				_mm256_zeroupper();
 				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
 				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+				TempBlockA[0] = 0;
+				TempBlockB[0] = 0;
 			}
 			else if (f[0] == 0)
 			{
 				_mm256_zeroupper();
 				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockB, matrix128, (BYTE*)pDst + 8, stride, shift);
+				TempBlockA[0] = 0;
+				VMX_ClearCoefBlock256(TempBlockB);
 			}
 			else if (f[1] == 0)
 			{
 				_mm256_zeroupper();
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockA, matrix128, (BYTE*)pDst, stride, shift);
 				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+				VMX_ClearCoefBlock256(TempBlockA);
+				TempBlockB[0] = 0;
 			}
 			else {
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(TempBlockA, TempBlockB, matrix256, (BYTE*)pDst, stride, shift);
+				VMX_ClearCoefBlock256(TempBlockA);
+				VMX_ClearCoefBlock256(TempBlockB);
 			}
+			f[0] = 0;
+			f[1] = 0;
 			pDst += 16;
 			blk += 128;
 			f += 2;
@@ -3297,10 +3320,6 @@ void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 	short* cB = scratch.Coef[1];
 	BYTE* fA = scratch.Flags[0];
 	BYTE* fB = scratch.Flags[1];
-	memset(cA, 0, (size_t)blocks * 128);
-	memset(cB, 0, (size_t)blocks * 128);
-	memset(fA, 0, blocks);
-	memset(fB, 0, blocks);
 
 	VMX_SLICE_DATA dA = sA->AC;
 	VMX_SLICE_DATA dB = sB->AC;
@@ -3335,8 +3354,6 @@ static void VMX_DecodePlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, 
 	scratch.Ensure(blocks);
 	short* c = scratch.Coef[0];
 	BYTE* f = scratch.Flags[0];
-	memset(c, 0, (size_t)blocks * 128);
-	memset(f, 0, blocks);
 
 	VMX_SLICE_DATA d = s->AC;
 	buffer_t n = (buffer_t)blocks * 64;
