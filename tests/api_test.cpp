@@ -286,7 +286,10 @@ static void test_create_and_param_checks() {
 
 static void test_roundtrip_matrix() {
     struct Dim { int w, h; int frames; };
-    const Dim dims[] = {{16, 16, 1}, {18, 16, 1}, {30, 18, 1}, {64, 32, 1}, {322, 178, 1}, {322, 177, 1}, {640, 360, 1}};
+    // 720x486: width not a multiple of 32 plus a partial bottom slice. The old packed-4:2:2
+    // conversion wrote past the row end into the never-converted padding row, which made
+    // multi-threaded output nondeterministic; four frames give the race several chances.
+    const Dim dims[] = {{16, 16, 1}, {18, 16, 1}, {30, 18, 1}, {64, 32, 1}, {322, 178, 1}, {322, 177, 1}, {640, 360, 1}, {720, 486, 4}};
     for (const Dim& d : dims) {
         for (Fmt f : kAllFormats) {
             RunResult r1 = run_roundtrip(d.w, d.h, f, 1, false, 0, 80, 0, d.frames);
