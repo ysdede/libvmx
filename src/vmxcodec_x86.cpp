@@ -44,24 +44,27 @@ static inline uint64_t VMX_CTZ64(uint64_t v)
 #endif
 }
 
-//Cached runtime check so the colour converters can use the 256-bit versions without an instance.
-static int VMX_HasAVX2()
+//One-time runtime check so the colour converters can use the 256-bit versions without an instance.
+//Conversions run on task threads, so the cache must be initialized thread-safely (C++11 magic static).
+static int VMX_DetectAVX2()
 {
 #if defined(AVX2)
-	static int cached = -1;
-	if (cached < 0) {
 #if defined(__GNUC__)
-		cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2")) ? 1 : 0;
+	return (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2")) ? 1 : 0;
 #else
-		int cpu_info7[4] = { 0 };
-		__cpuidex(cpu_info7, 7, 0);
-		cached = (((cpu_info7[1] & (1 << 5)) != 0) && ((cpu_info7[1] & (1 << 8)) != 0)) ? 1 : 0;
+	int cpu_info7[4] = { 0 };
+	__cpuidex(cpu_info7, 7, 0);
+	return (((cpu_info7[1] & (1 << 5)) != 0) && ((cpu_info7[1] & (1 << 8)) != 0)) ? 1 : 0;
 #endif
-	}
-	return cached;
 #else
 	return 0;
 #endif
+}
+
+static int VMX_HasAVX2()
+{
+	static const int cached = VMX_DetectAVX2();
+	return cached;
 }
 
 #define Get2MagSignV(input) { \
