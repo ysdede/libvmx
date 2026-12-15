@@ -3543,7 +3543,7 @@ void VMX_BGRXToUYVYInternal(BYTE* pSrc, int srcStride, BYTE* pDst, int iStride, 
 	}
 }
 
-void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ShortRGB * colorTables)
+static void VMX_BGRAToYUV4224_128(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ShortRGB * colorTables)
 {
 	BYTE* alignedSrc;
 	int alignedStride;
@@ -3586,7 +3586,63 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, pSrc);
 }
 
+static void VMX_YUV4224ToBGRA_128(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable);
+
+//Cached runtime check so the colour converters can use the 256-bit versions without an instance.
+static int VMX_HasAVX2()
+{
+#if defined(AVX2)
+	static int cached = -1;
+	if (cached < 0) {
+#if defined(__GNUC__)
+		cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2")) ? 1 : 0;
+#else
+		int cpu_info7[4] = { 0 };
+		__cpuidex(cpu_info7, 7, 0);
+		cached = (((cpu_info7[1] & (1 << 5)) != 0) && ((cpu_info7[1] & (1 << 8)) != 0)) ? 1 : 0;
+#endif
+	}
+	return cached;
+#else
+	return 0;
+#endif
+}
+
+void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ShortRGB * colorTables)
+{
+#if defined(AVX2)
+	if ((sz.width % 32) == 0 && VMX_HasAVX2())
+	{
+		ByteBGRXVec vec[3];
+		for (int c = 0; c < 3; c++) {
+			BYTE* b = (BYTE*)&vec[c];
+			for (int k = 0; k < 4; k++) {
+				b[k * 4 + 0] = (BYTE)colorTables[c].B;
+				b[k * 4 + 1] = (BYTE)colorTables[c].G;
+				b[k * 4 + 2] = (BYTE)colorTables[c].R;
+				b[k * 4 + 3] = 0;
+			}
+		}
+		VMX_BGRAToYUV4224_256(pSrc, srcStride, pDstY, iStrideY, pDstU, iStrideU, pDstV, iStrideV, pDstA, iStrideA, sz, vec);
+		return;
+	}
+#endif
+	VMX_BGRAToYUV4224_128(pSrc, srcStride, pDstY, iStrideY, pDstU, iStrideU, pDstV, iStrideV, pDstA, iStrideA, sz, colorTables);
+}
+
 void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+#if defined(AVX2)
+	if ((sz.width % 16) == 0 && VMX_HasAVX2())
+	{
+		VMX_YUV4224ToBGRA_256(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, pSrcA, iStrideA, pDst, dstStride, sz, colorTable);
+		return;
+	}
+#endif
+	VMX_YUV4224ToBGRA_128(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, pSrcA, iStrideA, pDst, dstStride, sz, colorTable);
+}
+
+static void VMX_YUV4224ToBGRA_128(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
 {
 	BYTE* alignedDst;
 	int alignedStride;
