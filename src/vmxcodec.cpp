@@ -644,6 +644,19 @@ VMX_API void VMX_DecodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 }
 }
 
+//BGRX output reads an alpha plane of 255. It used to be filled for the whole frame on the calling thread before
+//decoding; each slice now fills its own rows right before converting them, on whichever thread decodes it, so
+//the fill runs in parallel and the rows are still in cache when they are read. The bytes set are the same.
+static inline void VMX_FillSliceAlpha(VMX_INSTANCE* instance, VMX_SLICE_SET* s)
+{
+	size_t planeLen = (size_t)instance->Planes[0].Stride * instance->Planes[0].Size.height;
+	size_t start = (size_t)s->Offset[3];
+	if (start >= planeLen) return;
+	size_t len = (size_t)instance->Planes[3].Stride * VMX_SLICE_HEIGHT;
+	if (start + len > planeLen) len = planeLen - start;
+	memset(instance->Planes[3].Data + start, 255, len);
+}
+
 void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 {
 	VMX_PLANE y = instance->Planes[0];
@@ -765,6 +778,7 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 				VMX_DecodePlane(instance, &y, s);
 				VMX_DecodePlane(instance, &u, s);
 				VMX_DecodePlane(instance, &v, s);
+				VMX_FillSliceAlpha(instance, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -931,6 +945,7 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 				VMX_DecodePlane(instance, &y, s);
 				VMX_DecodePlane(instance, &u, s);
 				VMX_DecodePlane(instance, &v, s);
+				VMX_FillSliceAlpha(instance, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -1202,8 +1217,6 @@ VMX_API VMX_ERR VMX_DecodeBGRX(VMX_INSTANCE* instance, BYTE* dst, int stride)
 	instance->ImageData = dst;
 	instance->ImageStride = stride;
 	instance->ImageFormat = VMX_IMAGE_BGRX;
-	int planeLen = instance->Planes[0].Stride * instance->Planes[0].Size.height;
-	memset(instance->Planes[3].Data, 255, planeLen);
 	VMX_DecodePlanes(instance);
 	return VMX_ERR_OK;
 }
