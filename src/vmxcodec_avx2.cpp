@@ -2292,6 +2292,71 @@ static inline bool VMX_IsFlatPair8(const BYTE* src, int stride)
 	return _mm_testz_si128(x, x) != 0;
 }
 
+//16-bit flat-block shortcut: the 16-bit kernel shifts each sample right by 6 before the transform, so only
+//(value >> 6) matters (0..1023) for both addVal choices. The table is again filled by running the real kernel
+//on a flat pair of (idx << 6), and a block pair is flat when every one of its 8 rows has low 8 samples equal and
+//high 8 samples equal.
+struct VMX_FlatDCTable16 {
+	unsigned short matrix[VMX_ENCODE_MATRIX_COUNT * 2];
+	short dc[2][1024];
+	uint8_t ok[2][1024];
+	int valid;
+};
+
+static void VMX_BuildFlatDCTable16(VMX_FlatDCTable16* t, const unsigned short* matrix)
+{
+	memcpy(t->matrix, matrix, sizeof(t->matrix));
+	alignas(32) BYTE blk[8 * 32];
+	for (int a = 0; a < 2; a++)
+	{
+		short addVal = a ? -512 : 0;
+		for (int idx = 0; idx < 1024; idx++)
+		{
+			unsigned short v = (unsigned short)(idx << 6);
+			for (int i = 0; i < 8 * 16; i++) ((unsigned short*)blk)[i] = v;
+			__m256i r[8];
+			VMX_FDCT_8X8_QUANT_ZIG_256_16(blk, 32, (unsigned short*)matrix, addVal, &r[0], &r[1], &r[2], &r[3], &r[4], &r[5], &r[6], &r[7]);
+			alignas(32) short o[128];
+			for (int i = 0; i < 8; i++) _mm256_store_si256((__m256i*) & o[i * 16], r[i]);
+			int ok = 1;
+			for (int i = 0; i < 128; i++)
+			{
+				if (i == 0 || i == 8) continue;
+				if (o[i]) ok = 0;
+			}
+			if (o[0] != o[8]) ok = 0;
+			t->dc[a][idx] = o[0];
+			t->ok[a][idx] = (uint8_t)ok;
+		}
+	}
+	t->valid = 1;
+}
+
+static inline const VMX_FlatDCTable16* VMX_GetFlatDCTable16(const unsigned short* matrix)
+{
+	static thread_local VMX_FlatDCTable16 table;
+	if (!table.valid || memcmp(table.matrix, matrix, sizeof(table.matrix)) != 0)
+	{
+		VMX_BuildFlatDCTable16(&table, matrix);
+	}
+	return &table;
+}
+
+static inline bool VMX_IsFlatPair16(const BYTE* src, int stride)
+{
+	const __m256i r0 = _mm256_loadu_si256((const __m256i*)src);
+	const __m256i b = _mm256_shuffle_epi8(r0, _mm256_setr_epi8(
+		0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+		0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1));
+	__m256i x = _mm256_xor_si256(r0, b);
+	if (!_mm256_testz_si256(x, x)) return false; //cheap early exit for textured content
+	for (int i = 1; i < 8; i++)
+	{
+		x = _mm256_or_si256(x, _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(src + i * stride)), b));
+	}
+	return _mm256_testz_si256(x, x) != 0;
+}
+
 void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -2552,11 +2617,39 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	uint64_t nz = 0; // MSVC Debug runtime checks flag reads on paths where the tzcnt branch never ran; shift-by-0 is a no-op
 
 	GolombZeroCodeLookup zeroLut;
+	const VMX_FlatDCTable16* flat = VMX_GetFlatDCTable16(matrix);
+	const int flatIdx = addVal ? 1 : 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 32)
 		{
+			if (VMX_IsFlatPair16(src, stride))
+			{
+				uint16_t va, vb;
+				memcpy(&va, src, 2);
+				memcpy(&vb, src + 16, 2);
+				const int ia = va >> 6;
+				const int ib = vb >> 6;
+				if (flat->ok[flatIdx][ia] && flat->ok[flatIdx][ib])
+				{
+					src += 32;
+					dc1 = flat->dc[flatIdx][ia];
+					dc1 += dcround;
+					dc1 >>= dcshift;
+					dc2 = flat->dc[flatIdx][ib];
+					dc2 += dcround;
+					dc2 >>= dcshift;
+
+					EncodeDC(dataDC, (dc1 - dcPred));
+					dcPred = dc1;
+					EncodeDC(dataDC, (dc2 - dcPred));
+					dcPred = dc2;
+					EmitBitsMax(dataDC);
+					numZeros += 128;
+					continue;
+				}
+			}
 
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
 			VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
