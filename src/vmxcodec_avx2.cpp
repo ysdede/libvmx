@@ -1675,6 +1675,8 @@ static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0
 
 }
 
+#include "vmxcodec_avx2_idct512_16.inc"
+
 #include "vmxcodec_avx2_fdct512.inc"
 
 // Where the 8-bit samples of a 16x8 block pair come from.
@@ -4384,9 +4386,8 @@ static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 
 //On an AVX-512 host, only pay for the per-pair four-block check when most blocks in the
 //slice have AC coefficients (dense content); smooth/flat content keeps the plain AVX2 loop.
-static inline bool VMX_TailDense8(const BYTE* flags, int stride)
+static inline bool VMX_TailDenseBlocks(const BYTE* flags, int blocks)
 {
-	const int blocks = (stride >> 3) * (VMX_SLICE_HEIGHT >> 3);
 	const int need = (blocks * 3) / 4;
 	const __m256i zero = _mm256_setzero_si256();
 	int count = 0;
@@ -4407,6 +4408,16 @@ static inline bool VMX_TailDense8(const BYTE* flags, int stride)
 		if (flags[i] && ++count > need) return true;
 	}
 	return false;
+}
+
+static inline bool VMX_TailDense8(const BYTE* flags, int stride)
+{
+	return VMX_TailDenseBlocks(flags, (stride >> 3) * (VMX_SLICE_HEIGHT >> 3));
+}
+
+static inline bool VMX_TailDense16(const BYTE* flags, int stride)
+{
+	return VMX_TailDenseBlocks(flags, (stride >> 4) * (VMX_SLICE_HEIGHT >> 3));
 }
 
 static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
@@ -4455,7 +4466,8 @@ void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 	VMX_DecodePlaneTail256(instance, pPlane, sA, dA, pA - n, cA, fA);
 	VMX_DecodePlaneTail256(instance, pPlane, sB, dB, pB - n, cB, fB);
 }
-static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
+template<bool USE512>
+static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
 {
 	buffer_t b = 0;
 	buffer_t bc = 0;
@@ -4477,6 +4489,41 @@ static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane,
 	{
 		for (int x = 0; x < stride; x += 32)
 		{
+#if defined(__GNUC__) || defined(__clang__)
+			if (USE512 && x + 32 < stride && (f[0] & f[1] & f[2] & f[3]))
+			{
+				for (int z = 0; z < 4; z++)
+				{
+					short* cb = blk + z * 64;
+					GETBIT(dataDC, b);
+					if (b)
+					{
+						GETBIT(dataDC, b);
+					}
+					else {
+						GETZEROS(dataDC, bc);
+						bc += 2;
+						GETBITS(dataDC, bc, val);
+						cb[0] = GetIntFrom2MagSign((val - 1));
+						cb[0] = static_cast<short>(static_cast<int>(cb[0]) * (1 << dcshift));
+					}
+					cb[0] += dcPred;
+					dcPred = cb[0];
+				}
+				VMX_ZIG_INVQUANTIZE_IDCT_8X8_512_16(blk, matrix256, (BYTE*)pDst, stride, shift);
+				const __m256i zero4 = _mm256_setzero_si256();
+				for (int k = 0; k < 16; k++) _mm256_store_si256((__m256i*)(blk + k * 16), zero4);
+				f[0] = 0;
+				f[1] = 0;
+				f[2] = 0;
+				f[3] = 0;
+				pDst += 64;
+				blk += 256;
+				f += 4;
+				x += 32;
+				continue;
+			}
+#endif
 			short* TempBlockA = blk;
 			short* TempBlockB = blk + 64;
 			short* CurrentBlock = TempBlockA;
@@ -4538,6 +4585,17 @@ static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane,
 	FLUSHREMAININGREADBITS(dataAC);
 	s->AC = dataAC;
 	s->DC = dataDC;
+}
+
+static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
+{
+	static const bool has512 = VMX_DetectAVX512();
+	if (has512 && VMX_TailDense16(flags, pPlane->Stride * 2))
+	{
+		VMX_DecodePlaneTail256_16T<true>(instance, pPlane, s, dataAC, termsToDecode, coef, flags);
+		return;
+	}
+	VMX_DecodePlaneTail256_16T<false>(instance, pPlane, s, dataAC, termsToDecode, coef, flags);
 }
 
 void VMX_DecodePlanePairInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
