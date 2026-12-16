@@ -3186,6 +3186,7 @@ struct VMX_PairScratch
 			if (Coef[i]) _mm_free(Coef[i]);
 			if (Flags[i]) _mm_free(Flags[i]);
 			Coef[i] = (short*)_mm_malloc((size_t)blocks * 64 * sizeof(short), 64);
+			memset(Coef[i], 0, (size_t)blocks * 64 * sizeof(short)); //kept all-zero between calls, see VMX_DecodePlaneTail256
 			Flags[i] = (BYTE*)_mm_malloc((size_t)blocks + 64, 64);
 		}
 		Blocks = blocks;
@@ -3256,6 +3257,24 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			else {
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(TempBlockA, TempBlockB, matrix256, (BYTE*)pDst, stride, shift);
 			}
+			//Leave the coefficient scratch all-zero for the next call instead of clearing all of it up front.
+			//The AC decode sets a block's flag before every coefficient it writes, so a block whose flag is
+			//still 0 holds only the DC written above; any other block is cleared here while it is still in L1.
+			const __m256i zero = _mm256_setzero_si256();
+			for (int k = 0; k < 2; k++)
+			{
+				short* c = blk + k * 64;
+				if (f[k])
+				{
+					_mm256_store_si256((__m256i*)(c + 0), zero);
+					_mm256_store_si256((__m256i*)(c + 16), zero);
+					_mm256_store_si256((__m256i*)(c + 32), zero);
+					_mm256_store_si256((__m256i*)(c + 48), zero);
+				}
+				else {
+					c[0] = 0;
+				}
+			}
 			pDst += 16;
 			blk += 128;
 			f += 2;
@@ -3279,8 +3298,6 @@ void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 	short* cB = scratch.Coef[1];
 	BYTE* fA = scratch.Flags[0];
 	BYTE* fB = scratch.Flags[1];
-	memset(cA, 0, (size_t)blocks * 128);
-	memset(cB, 0, (size_t)blocks * 128);
 	memset(fA, 0, blocks);
 	memset(fB, 0, blocks);
 
@@ -3317,7 +3334,6 @@ static void VMX_DecodePlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, 
 	scratch.Ensure(blocks);
 	short* c = scratch.Coef[0];
 	BYTE* f = scratch.Flags[0];
-	memset(c, 0, (size_t)blocks * 128);
 	memset(f, 0, blocks);
 
 	VMX_SLICE_DATA d = s->AC;
