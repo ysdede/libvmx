@@ -2030,8 +2030,8 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 void VMX_P216ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ydst is null when the Y plane is encoded straight from srcY)
+	if (ydst) for (int y = 0; y < size.height; y++) {
 		memcpy(ydst, srcY, size.width * 2);
 		srcY += srcStrideY;
 		ydst += ystride;
@@ -2150,8 +2150,8 @@ void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 
 void VMX_PlanarToP216(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vsrc, int vstride, BYTE* dstY, int dstStrideY, BYTE* dstUV, int dstStrideUV, VMX_SIZE size)
 {
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ysrc is null when the Y plane was decoded straight into dstY)
+	if (ysrc) for (int y = 0; y < size.height; y++) {
 		memcpy(dstY, ysrc, size.width * 2);
 		ysrc += ystride;
 		dstY += dstStrideY;
