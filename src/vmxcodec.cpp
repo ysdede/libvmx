@@ -1165,7 +1165,11 @@ inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 	int workers = numThreads < totalSlices ? numThreads : totalSlices;
 	if (workers <= 1)
 	{
-		for (int i = 0; i < totalSlices; i++) VMX_DecodeSlices(instance, i, 1);
+		//Two slices per call also at T=1: the pair decoder overlaps the two serial AC entropy chains.
+		for (int i = 0; i < totalSlices; i += 2)
+		{
+			VMX_DecodeSlices(instance, i, (i + 1 < totalSlices) ? 2 : 1);
+		}
 		return;
 	}
 	std::atomic<int> nextSlice(0);
