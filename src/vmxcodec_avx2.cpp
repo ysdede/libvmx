@@ -40,6 +40,57 @@
 /// To ensure broad compatibility it should be the only one compiled with the AVX2 flag, with all others with SSE4.2
 #if defined(AVX2)
 
+// Fill two horizontally adjacent DC-only 8x8 blocks (16x8 pixels) with one 16-byte store per row.
+// Same arithmetic as VMX_BROADCAST_DC_8X8_128 (short wrap, then packus saturation), bit-exact.
+static inline short VMX_DCValue8(short src, short addVal)
+{
+	src += 4;
+	src >>= 3;
+	src += addVal;
+	return src;
+}
+
+static inline void VMX_BROADCAST_DC_PAIR_8X8(short srcA, short srcB, BYTE* dst, int stride, short addVal)
+{
+	__m128i a = _mm_set1_epi16(VMX_DCValue8(srcA, addVal));
+	__m128i b = _mm_set1_epi16(VMX_DCValue8(srcB, addVal));
+	__m128i r = _mm_packus_epi16(a, b);
+	for (int i = 0; i < 8; i++) {
+		_mm_storeu_si128((__m128i*)dst, r);
+		dst += stride;
+	}
+}
+
+static inline void VMX_BROADCAST_DC_8X8_INL(short src, BYTE* dst, int stride, short addVal)
+{
+	__m128i a = _mm_set1_epi16(VMX_DCValue8(src, addVal));
+	a = _mm_packus_epi16(a, a);
+	for (int i = 0; i < 8; i++) {
+		_mm_storel_epi64((__m128i*)dst, a);
+		dst += stride;
+	}
+}
+
+static inline __m128i VMX_DCValue16(short src, short addVal)
+{
+	src >>= 1;
+	src += addVal;
+	__m128i a = _mm_set1_epi16(src);
+	a = _mm_min_epi16(a, _mm_set1_epi16(1023));
+	a = _mm_max_epi16(a, _mm_setzero_si128());
+	return _mm_slli_epi16(a, 6);
+}
+
+// 16-bit output: two blocks of 8 samples are 32 bytes per row, one AVX store.
+static inline void VMX_BROADCAST_DC_PAIR_8X8_16(short srcA, short srcB, BYTE* dst, int stride, short addVal)
+{
+	__m256i r = _mm256_set_m128i(VMX_DCValue16(srcB, addVal), VMX_DCValue16(srcA, addVal));
+	for (int i = 0; i < 8; i++) {
+		_mm256_storeu_si256((__m256i*)dst, r);
+		dst += stride;
+	}
+}
+
 #define GETBITSB_BMI(data, numBits, n) { \
 			data.BitsLeft -= numBits; \
 			n = _bextr_u64(data.TempRead,data.BitsLeft, numBits); \
@@ -3451,16 +3502,14 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			}
 			if (f[0] == 0 && f[1] == 0)
 			{
-				_mm256_zeroupper();
-				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
-				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+				VMX_BROADCAST_DC_PAIR_8X8(TempBlockA[0], TempBlockB[0], (BYTE*)pDst, stride, shift);
 				TempBlockA[0] = 0;
 				TempBlockB[0] = 0;
 			}
 			else if (f[0] == 0)
 			{
 				_mm256_zeroupper();
-				VMX_BROADCAST_DC_8X8_128(TempBlockA[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_INL(TempBlockA[0], (BYTE*)pDst, stride, shift);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockB, matrix128, (BYTE*)pDst + 8, stride, shift);
 				TempBlockA[0] = 0;
 				VMX_ClearCoefBlock256(TempBlockB);
@@ -3469,7 +3518,7 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			{
 				_mm256_zeroupper();
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockA, matrix128, (BYTE*)pDst, stride, shift);
-				VMX_BROADCAST_DC_8X8_128(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+				VMX_BROADCAST_DC_8X8_INL(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
 				VMX_ClearCoefBlock256(TempBlockA);
 				TempBlockB[0] = 0;
 			}
@@ -3573,9 +3622,7 @@ static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane,
 			}
 			if (f[0] == 0 && f[1] == 0)
 			{
-				_mm256_zeroupper();
-				VMX_BROADCAST_DC_8X8_128_16(TempBlockA[0], (BYTE*)pDst, stride, shift);
-				VMX_BROADCAST_DC_8X8_128_16(TempBlockB[0], (BYTE*)pDst + 16, stride, shift);
+				VMX_BROADCAST_DC_PAIR_8X8_16(TempBlockA[0], TempBlockB[0], (BYTE*)pDst, stride, shift);
 				TempBlockA[0] = 0;
 				TempBlockB[0] = 0;
 			}
