@@ -1,0 +1,379 @@
+/*
+ * MIT License — Bit-exactness verification and GPU-resident benchmark for
+ * libvmx Hybrid Vulkan Compute + CPU Entropy backend.
+ */
+#include "vmxcodec.h"
+#include "vmxcodec_hybrid.h"
+#include "../vulkan/vmx_vulkan.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+static double NowMs()
+{
+	using clk = std::chrono::steady_clock;
+	return std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
+}
+
+static void FillTestFrame(std::vector<BYTE>& bgra, int w, int h, bool withAlphaVariation)
+{
+	bgra.resize(static_cast<size_t>(w) * h * 4u);
+	uint32_t s = 0x12345678u;
+	for (int y = 0; y < h; y++)
+	{
+		for (int x = 0; x < w; x++)
+		{
+			size_t idx = (static_cast<size_t>(y) * w + x) * 4u;
+			// Mix flat bands, smooth gradients, sharp edges, and textured noise
+			if (y < h / 6)
+			{
+				// Flat color bars
+				int bar = (x * 8) / w;
+				bgra[idx + 0] = static_cast<BYTE>((bar & 1) ? 220 : 20);
+				bgra[idx + 1] = static_cast<BYTE>((bar & 2) ? 200 : 30);
+				bgra[idx + 2] = static_cast<BYTE>((bar & 4) ? 235 : 16);
+				bgra[idx + 3] = 255;
+			}
+			else if (y < h / 2)
+			{
+				// Smooth gradients + diagonal edge
+				bgra[idx + 0] = static_cast<BYTE>((x * 255) / w);
+				bgra[idx + 1] = static_cast<BYTE>((y * 255) / h);
+				bgra[idx + 2] = static_cast<BYTE>(((x + y) * 255) / (w + h));
+				bgra[idx + 3] = withAlphaVariation ? static_cast<BYTE>((x ^ y) & 0xFF) : 255;
+			}
+			else
+			{
+				// Textured LCG noise + blocks
+				s = s * 1664525u + 1013904223u;
+				int base = ((x >> 4) * 37 + (y >> 4) * 53) & 0xFF;
+				int n = static_cast<int>((s >> 24) & 0x3F) - 32;
+				auto clamp8 = [](int v) -> BYTE { return static_cast<BYTE>(v < 0 ? 0 : (v > 255 ? 255 : v)); };
+				bgra[idx + 0] = clamp8(base + n);
+				bgra[idx + 1] = clamp8(((base * 3) & 0xFF) - n);
+				bgra[idx + 2] = clamp8((255 - base) + (n >> 1));
+				bgra[idx + 3] = withAlphaVariation ? static_cast<BYTE>(200 + ((s >> 16) & 55)) : 255;
+			}
+		}
+	}
+}
+
+struct CaseSpec {
+	const char* name;
+	int w, h;
+	VMX_PROFILE profile;
+	VMX_COLORSPACE cs;
+	bool hasAlpha;
+	int quality;
+};
+
+static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
+{
+	const size_t imgBytes = static_cast<size_t>(tc.w) * tc.h * 4u;
+	std::vector<BYTE> src(imgBytes);
+	FillTestFrame(src, tc.w, tc.h, tc.hasAlpha);
+
+	VMX_SIZE sz{ tc.w, tc.h };
+	VMX_INSTANCE* cpuEnc = VMX_Create(sz, tc.profile, tc.cs);
+	VMX_INSTANCE* gpuEnc = VMX_Create(sz, tc.profile, tc.cs);
+	VMX_INSTANCE* cpuDec = VMX_Create(sz, tc.profile, tc.cs);
+	VMX_INSTANCE* gpuDec = VMX_Create(sz, tc.profile, tc.cs);
+	VMX_SetQuality(cpuEnc, tc.quality);
+	VMX_SetQuality(gpuEnc, tc.quality);
+
+	const int maxStream = static_cast<int>(imgBytes) + 1024 * 1024;
+	std::vector<BYTE> cpuStream(maxStream), gpuStream(maxStream);
+
+	// 1. CPU reference encode
+	VMX_ERR err = tc.hasAlpha
+		? VMX_EncodeBGRA(cpuEnc, src.data(), tc.w * 4, 0)
+		: VMX_EncodeBGRX(cpuEnc, src.data(), tc.w * 4, 0);
+	if (err != VMX_ERR_OK) { printf("FAIL %s: cpu encode err=%d\n", tc.name, err); return false; }
+	int cpuLen = VMX_SaveTo(cpuEnc, cpuStream.data(), maxStream);
+	if (cpuLen <= 0) { printf("FAIL %s: cpu SaveTo=%d\n", tc.name, cpuLen); return false; }
+
+	// 2. Upload src to GPU device-local buffer
+	VkBuffer stageIn = VK_NULL_HANDLE, devIn = VK_NULL_HANDLE, devOut = VK_NULL_HANDLE, stageOut = VK_NULL_HANDLE;
+	VkDeviceMemory mStageIn = VK_NULL_HANDLE, mDevIn = VK_NULL_HANDLE, mDevOut = VK_NULL_HANDLE, mStageOut = VK_NULL_HANDLE;
+	VkDevice dev = VMX_VulkanGetDevice(vk);
+
+	bool ok = VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+	                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stageIn, &mStageIn)
+	       && VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+	                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devIn, &mDevIn)
+	       && VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devOut, &mDevOut)
+	       && VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stageOut, &mStageOut);
+	if (!ok) { printf("FAIL %s: vk buffer alloc\n", tc.name); return false; }
+
+	void* p = nullptr;
+	vkMapMemory(dev, mStageIn, 0, imgBytes, 0, &p);
+	memcpy(p, src.data(), imgBytes);
+	vkUnmapMemory(dev, mStageIn);
+	VMX_VulkanCopyBufferSync(vk, stageIn, devIn, imgBytes);
+
+	// 3. GPU Hybrid Encode
+	bool nonOpaque = false;
+	int gpuLen = VMX_VulkanEncodeFromDeviceBuffer(vk, gpuEnc, devIn, static_cast<uint32_t>(tc.w),
+	                                              tc.hasAlpha, gpuStream.data(), maxStream, &nonOpaque);
+	if (gpuLen != cpuLen || memcmp(cpuStream.data(), gpuStream.data(), static_cast<size_t>(cpuLen)) != 0)
+	{
+		size_t firstDiff = 0;
+		size_t minLen = std::min(cpuLen, gpuLen);
+		while (firstDiff < minLen && cpuStream[firstDiff] == gpuStream[firstDiff]) firstDiff++;
+		printf("FAIL %s: ENCODE MISMATCH cpuLen=%d gpuLen=%d firstDiff=%zu (cpu=0x%02x gpu=0x%02x)\n",
+		       tc.name, cpuLen, gpuLen, firstDiff,
+		       firstDiff < (size_t)cpuLen ? cpuStream[firstDiff] : 0,
+		       firstDiff < (size_t)gpuLen ? gpuStream[firstDiff] : 0);
+		return false;
+	}
+	if (tc.hasAlpha && !nonOpaque)
+	{
+		printf("FAIL %s: expected nonOpaque=true\n", tc.name);
+		return false;
+	}
+
+	// 4. CPU reference decode
+	std::vector<BYTE> cpuOut(imgBytes, 0xCC);
+	if (VMX_LoadFrom(cpuDec, cpuStream.data(), cpuLen) != VMX_ERR_OK) { printf("FAIL %s: cpu LoadFrom\n", tc.name); return false; }
+	err = tc.hasAlpha
+		? VMX_DecodeBGRA(cpuDec, cpuOut.data(), tc.w * 4)
+		: VMX_DecodeBGRX(cpuDec, cpuOut.data(), tc.w * 4);
+	if (err != VMX_ERR_OK) { printf("FAIL %s: cpu decode\n", tc.name); return false; }
+
+	// 5. GPU Hybrid Decode
+	err = VMX_VulkanDecodeToDeviceBuffer(vk, gpuDec, cpuStream.data(), cpuLen, devOut, static_cast<uint32_t>(tc.w), tc.hasAlpha);
+	if (err != VMX_ERR_OK) { printf("FAIL %s: gpu decode err=%d\n", tc.name, err); return false; }
+
+	VMX_VulkanCopyBufferSync(vk, devOut, stageOut, imgBytes);
+	std::vector<BYTE> gpuOut(imgBytes);
+	vkMapMemory(dev, mStageOut, 0, imgBytes, 0, &p);
+	memcpy(gpuOut.data(), p, imgBytes);
+	vkUnmapMemory(dev, mStageOut);
+
+	if (memcmp(cpuOut.data(), gpuOut.data(), imgBytes) != 0)
+	{
+		size_t diffCount = 0;
+		size_t firstIdx = 0;
+		int maxErr = 0;
+		for (size_t i = 0; i < imgBytes; i++)
+		{
+			if (cpuOut[i] != gpuOut[i])
+			{
+				if (diffCount == 0) firstIdx = i;
+				diffCount++;
+				int d = std::abs((int)cpuOut[i] - (int)gpuOut[i]);
+				if (d > maxErr) maxErr = d;
+			}
+		}
+		printf("FAIL %s: DECODE MISMATCH diffBytes=%zu maxErr=%d firstIdx=%zu (px=%zu,%zu ch=%zu cpu=%u gpu=%u)\n",
+		       tc.name, diffCount, maxErr, firstIdx,
+		       (firstIdx / 4) % tc.w, (firstIdx / 4) / tc.w, firstIdx % 4,
+		       cpuOut[firstIdx], gpuOut[firstIdx]);
+		size_t px = (firstIdx / 4) % tc.w, py = (firstIdx / 4) / tc.w;
+		printf("  CPU planes at (%zu,%zu): Y=%u U=%u V=%u A=%u | CPU BGRA=(%u,%u,%u,%u) GPU BGRA=(%u,%u,%u,%u)\n",
+		       px, py,
+		       cpuDec->Planes[0].Data[py * cpuDec->Planes[0].Stride + px],
+		       cpuDec->Planes[1].Data[py * cpuDec->Planes[1].Stride + (px >> 1)],
+		       cpuDec->Planes[2].Data[py * cpuDec->Planes[2].Stride + (px >> 1)],
+		       cpuDec->Planes[3].Data[py * cpuDec->Planes[3].Stride + px],
+		       cpuOut[(py * tc.w + px)*4 + 0], cpuOut[(py * tc.w + px)*4 + 1], cpuOut[(py * tc.w + px)*4 + 2], cpuOut[(py * tc.w + px)*4 + 3],
+		       gpuOut[(py * tc.w + px)*4 + 0], gpuOut[(py * tc.w + px)*4 + 1], gpuOut[(py * tc.w + px)*4 + 2], gpuOut[(py * tc.w + px)*4 + 3]);
+		// Print compact block header for Y, U, V at (px/8, py/8)
+		VMX_HYBRID_PLANE hp[4] = {};
+		VMX_GetHybridLayout(cpuDec, 4, hp);
+		std::vector<VMX_HYBRID_BLOCK_HDR> hb[4];
+		std::vector<uint32_t> ha[4];
+		for (int p2 = 0; p2 < 4; p2++) { hb[p2].resize(hp[p2].totalBlocks); ha[p2].resize(hp[p2].totalAcWords); hp[p2].blocks = hb[p2].data(); hp[p2].acWords = ha[p2].data(); }
+		VMX_LoadFrom(cpuDec, cpuStream.data(), cpuLen);
+		VMX_DecodeToCompactBlocks(cpuDec, hp, 4);
+		for (int p2 = 0; p2 < 4; p2++) {
+			uint32_t bx = static_cast<uint32_t>((p2 == 0 || p2 == 3) ? (px / 8) : (px / 16));
+			uint32_t by = static_cast<uint32_t>(py / 8);
+			auto h = hp[p2].blocks[by * hp[p2].blockCols + bx];
+			printf("  plane %d blk(%u,%u): dc=%d maskLo=0x%08x maskHi=0x%08x acOff=%u", p2, bx, by, h.dc, h.maskLo, h.maskHi, h.acWordOffset);
+			if (h.maskLo | h.maskHi) {
+				auto* ac16 = reinterpret_cast<int16_t*>(hp[p2].acWords + h.acWordOffset);
+				printf(" ac[0..3]=%d,%d,%d,%d", ac16[0], ac16[1], ac16[2], ac16[3]);
+			}
+			printf("\n");
+		}
+		return false;
+	}
+
+	printf("PASS %-28s %dx%d stream=%d B (0 bit diffs, 0 pixel diffs)\n", tc.name, tc.w, tc.h, cpuLen);
+
+	vkDestroyBuffer(dev, stageIn, nullptr); vkFreeMemory(dev, mStageIn, nullptr);
+	vkDestroyBuffer(dev, devIn, nullptr); vkFreeMemory(dev, mDevIn, nullptr);
+	vkDestroyBuffer(dev, devOut, nullptr); vkFreeMemory(dev, mDevOut, nullptr);
+	vkDestroyBuffer(dev, stageOut, nullptr); vkFreeMemory(dev, mStageOut, nullptr);
+	VMX_Destroy(cpuEnc); VMX_Destroy(gpuEnc); VMX_Destroy(cpuDec); VMX_Destroy(gpuDec);
+	return true;
+}
+
+static void BenchRes(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, int threads, int iters)
+{
+	const size_t imgBytes = static_cast<size_t>(w) * h * 4u;
+	std::vector<BYTE> src(imgBytes);
+	FillTestFrame(src, w, h, hasAlpha);
+
+	VMX_SIZE sz{ w, h };
+	VMX_INSTANCE* cpuEnc = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	VMX_INSTANCE* gpuEnc = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	VMX_INSTANCE* cpuDec = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	VMX_INSTANCE* gpuDec = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	VMX_SetThreads(cpuEnc, threads);
+	VMX_SetThreads(gpuEnc, threads);
+	VMX_SetThreads(cpuDec, threads);
+	VMX_SetThreads(gpuDec, threads);
+	VMX_SetQuality(cpuEnc, 85);
+	VMX_SetQuality(gpuEnc, 85);
+
+	VkDevice dev = VMX_VulkanGetDevice(vk);
+	VkBuffer devIn = VK_NULL_HANDLE, devOut = VK_NULL_HANDLE, hostStage = VK_NULL_HANDLE;
+	VkDeviceMemory mDevIn = VK_NULL_HANDLE, mDevOut = VK_NULL_HANDLE, mHostStage = VK_NULL_HANDLE;
+	VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devIn, &mDevIn);
+	VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+	                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devOut, &mDevOut);
+	VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+	                       &hostStage, &mHostStage);
+
+	void* hostPtr = nullptr;
+	vkMapMemory(dev, mHostStage, 0, imgBytes, 0, &hostPtr);
+	memcpy(hostPtr, src.data(), imgBytes);
+	VMX_VulkanCopyBufferSync(vk, hostStage, devIn, imgBytes);
+
+	const int maxStream = static_cast<int>(imgBytes) + 1024 * 1024;
+	std::vector<BYTE> stream(maxStream), cpuOut(imgBytes);
+	int streamLen = 0;
+
+	// Warmup
+	for (int i = 0; i < 3; i++)
+	{
+		VMX_SetQuality(gpuEnc, 85);
+		streamLen = VMX_VulkanEncodeFromDeviceBuffer(vk, gpuEnc, devIn, (uint32_t)w, hasAlpha, stream.data(), maxStream);
+		VMX_VulkanDecodeToDeviceBuffer(vk, gpuDec, stream.data(), streamLen, devOut, (uint32_t)w, hasAlpha);
+	}
+
+	auto median = [](std::vector<double> v) {
+		std::sort(v.begin(), v.end());
+		return v[v.size() / 2];
+	};
+
+	std::vector<double> cpuEncOnly, cpuEncWithRb, hybEncTot, hybEncGpu, hybEncCpu;
+	std::vector<double> cpuDecOnly, cpuDecWithUp, hybDecTot, hybDecCpu, hybDecGpu;
+	size_t compactEncBytes = 0;
+
+	for (int i = 0; i < iters; i++)
+	{
+		// CPU Encode (with device->host readback)
+		VMX_SetQuality(cpuEnc, 85);
+		double t0 = NowMs();
+		VMX_VulkanCopyBufferSync(vk, devIn, hostStage, imgBytes);
+		double t1 = NowMs();
+		if (hasAlpha) VMX_EncodeBGRA(cpuEnc, static_cast<BYTE*>(hostPtr), w * 4, 0);
+		else          VMX_EncodeBGRX(cpuEnc, static_cast<BYTE*>(hostPtr), w * 4, 0);
+		streamLen = VMX_SaveTo(cpuEnc, stream.data(), maxStream);
+		double t2 = NowMs();
+		cpuEncOnly.push_back(t2 - t1);
+		cpuEncWithRb.push_back(t2 - t0);
+
+		// Hybrid Encode
+		VMX_SetQuality(gpuEnc, 85);
+		VMX_VulkanTiming ht{};
+		VMX_VulkanEncodeFromDeviceBuffer(vk, gpuEnc, devIn, (uint32_t)w, hasAlpha, stream.data(), maxStream, nullptr, &ht);
+		hybEncTot.push_back(ht.totalMs);
+		hybEncGpu.push_back(ht.gpuSubmitWaitMs);
+		hybEncCpu.push_back(ht.cpuEntropyMs);
+		compactEncBytes = ht.compactReadOrWriteBytes;
+
+		// CPU Decode (with staging copy + host->device upload)
+		double d0 = NowMs();
+		VMX_LoadFrom(cpuDec, stream.data(), streamLen);
+		if (hasAlpha) VMX_DecodeBGRA(cpuDec, cpuOut.data(), w * 4);
+		else          VMX_DecodeBGRX(cpuDec, cpuOut.data(), w * 4);
+		double d1 = NowMs();
+		memcpy(hostPtr, cpuOut.data(), imgBytes);
+		VMX_VulkanCopyBufferSync(vk, hostStage, devOut, imgBytes);
+		double d2 = NowMs();
+		cpuDecOnly.push_back(d1 - d0);
+		cpuDecWithUp.push_back(d2 - d0);
+
+		// Hybrid Decode
+		VMX_VulkanTiming dt{};
+		VMX_VulkanDecodeToDeviceBuffer(vk, gpuDec, stream.data(), streamLen, devOut, (uint32_t)w, hasAlpha, &dt);
+		hybDecTot.push_back(dt.totalMs);
+		hybDecCpu.push_back(dt.cpuEntropyMs);
+		hybDecGpu.push_back(dt.gpuSubmitWaitMs);
+	}
+
+	double ce = median(cpuEncWithRb), ceOnly = median(cpuEncOnly), he = median(hybEncTot);
+	double cd = median(cpuDecWithUp), cdOnly = median(cpuDecOnly), hd = median(hybDecTot);
+
+	printf("\n=== BENCH %dx%d %s T=%d (stream=%.2f MB, raw=%.2f MB, compactEnc=%.2f MB) ===\n",
+	       w, h, hasAlpha ? "BGRA" : "BGRX", threads,
+	       streamLen / (1024.0 * 1024.0), imgBytes / (1024.0 * 1024.0), compactEncBytes / (1024.0 * 1024.0));
+	printf("  ENCODE: CPU(rb+enc)=%.3f ms (cpu=%.3f) | Hybrid=%.3f ms (gpu=%.3f + cpuEnt=%.3f) -> x%.2f total (x%.2f CPU savings)\n",
+	       ce, ceOnly, he, median(hybEncGpu), median(hybEncCpu), ce / he, ceOnly / median(hybEncCpu));
+	printf("  DECODE: CPU(dec+up)=%.3f ms (cpu=%.3f) | Hybrid=%.3f ms (cpuEnt=%.3f + gpu=%.3f) -> x%.2f total (x%.2f CPU savings)\n",
+	       cd, cdOnly, hd, median(hybDecCpu), median(hybDecGpu), cd / hd, cdOnly / median(hybDecCpu));
+
+	vkUnmapMemory(dev, mHostStage);
+	vkDestroyBuffer(dev, devIn, nullptr); vkFreeMemory(dev, mDevIn, nullptr);
+	vkDestroyBuffer(dev, devOut, nullptr); vkFreeMemory(dev, mDevOut, nullptr);
+	vkDestroyBuffer(dev, hostStage, nullptr); vkFreeMemory(dev, mHostStage, nullptr);
+	VMX_Destroy(cpuEnc); VMX_Destroy(gpuEnc); VMX_Destroy(cpuDec); VMX_Destroy(gpuDec);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+	bool benchOnly = (argc > 1 && strcmp(argv[1], "--bench") == 0);
+	VMX_VulkanContext* vk = VMX_VulkanCreateStandalone();
+	if (!vk)
+	{
+		printf("SKIP: no Vulkan compute device available\n");
+		return 0;
+	}
+	printf("Vulkan device: %s\n", VMX_VulkanDeviceName(vk));
+
+	if (!benchOnly)
+	{
+		const CaseSpec cases[] = {
+			{ "1080p_BGRA_709_HQ_Q85",  1920, 1080, VMX_PROFILE_HQ,     VMX_COLORSPACE_BT709, true,  85 },
+			{ "1080p_BGRX_709_SQ_Q75",  1920, 1080, VMX_PROFILE_SQ,     VMX_COLORSPACE_BT709, false, 75 },
+			{ "1080p_BGRA_601_LQ_Q65",  1920, 1080, VMX_PROFILE_LQ,     VMX_COLORSPACE_BT601, true,  65 },
+			{ "4K_BGRA_709_OMT_SQ_Q85", 3840, 2160, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, true,  85 },
+			{ "4K_BGRX_709_OMT_HQ_Q90", 3840, 2160, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709, false, 90 },
+		};
+		for (const auto& tc : cases)
+		{
+			if (!VerifyCase(vk, tc))
+			{
+				VMX_VulkanDestroy(vk);
+				return 1;
+			}
+		}
+		printf("ALL VULKAN HYBRID BIT-EXACT TESTS PASSED!\n");
+	}
+
+	BenchRes(vk, 1920, 1080, true,  1, 15);
+	BenchRes(vk, 1920, 1080, true,  8, 15);
+	BenchRes(vk, 1920, 1080, false, 8, 15);
+	BenchRes(vk, 3840, 2160, true,  8, 11);
+	BenchRes(vk, 3840, 2160, false, 8, 11);
+
+	VMX_VulkanDestroy(vk);
+	return 0;
+}
