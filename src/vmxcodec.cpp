@@ -789,19 +789,26 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_P216:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
 			{
+				//When the P216 Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane row size),
+				//full slices decode Y straight into the image, which saves copying the Y plane afterwards.
+				//The last, partial slice still goes through the plane buffer so nothing is written past the image.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride * 2;
 				int i = startIndex;
 				int end = startIndex + count;
 				for (; i + 1 < end; i += 2)
 				{
 					VMX_SLICE_SET* sA = instance->Slices[i];
 					VMX_SLICE_SET* sB = instance->Slices[i + 1];
-					VMX_DecodePlanePairInternal16(instance, &y, sA, sB);
+					const bool d = directY && sA->PixelSize.height == VMX_SLICE_HEIGHT && sB->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_DecodePlanePairInternal16(instance, d ? &yd : &y, sA, sB);
 					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
 					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
 					for (int j = i; j < i + 2; j++)
 					{
 						VMX_SLICE_SET* s = instance->Slices[j];
-						VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+						VMX_PlanarToP216(d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
 							u.Data + s->Offset16[1], u.Stride * 2,
 							v.Data + s->Offset16[2], v.Stride * 2,
 							instance->ImageData + (j * sliceStride), instance->ImageStride,
@@ -812,10 +819,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 				for (; i < end; i++)
 				{
 					VMX_SLICE_SET* s = instance->Slices[i];
-					VMX_DecodePlane16(instance, &y, s);
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_DecodePlane16(instance, d ? &yd : &y, s);
 					VMX_DecodePlane16(instance, &u, s);
 					VMX_DecodePlane16(instance, &v, s);
-					VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+					VMX_PlanarToP216(d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
 						u.Data + s->Offset16[1], u.Stride * 2,
 						v.Data + s->Offset16[2], v.Stride * 2,
 						instance->ImageData + (i * sliceStride), instance->ImageStride,
@@ -828,43 +836,56 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
 			{
+				//Y and A straight into the image for full slices, as for P216.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				VMX_PLANE ad = a;
+				ad.Data = instance->ImageDataA;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				const bool directA = instance->ImageStrideA == a.Stride * 2;
 				int i = startIndex;
 				int end = startIndex + count;
 				for (; i + 1 < end; i += 2)
 				{
 					VMX_SLICE_SET* sA = instance->Slices[i];
 					VMX_SLICE_SET* sB = instance->Slices[i + 1];
-					VMX_DecodePlanePairInternal16(instance, &y, sA, sB);
+					const bool full = sA->PixelSize.height == VMX_SLICE_HEIGHT && sB->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
+					VMX_DecodePlanePairInternal16(instance, dy ? &yd : &y, sA, sB);
 					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
 					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
-					VMX_DecodePlanePairInternal16(instance, &a, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, da ? &ad : &a, sA, sB);
 					for (int j = i; j < i + 2; j++)
 					{
 						VMX_SLICE_SET* s = instance->Slices[j];
-						VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+						VMX_PlanarToP216(dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
 							u.Data + s->Offset16[1], u.Stride * 2,
 							v.Data + s->Offset16[2], v.Stride * 2,
 							instance->ImageData + (j * sliceStride), instance->ImageStride,
 							instance->ImageDataU + (j * sliceStrideU), instance->ImageStrideU,
 							s->PixelSize);
-						VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+						if (!da) VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
 							instance->ImageDataA + (j * sliceStrideA), instance->ImageStrideA, s->PixelSize);
 					}
 				}
 				for (; i < end; i++)
 				{
 					VMX_SLICE_SET* s = instance->Slices[i];
-					VMX_DecodePlane16(instance, &y, s);
+					const bool full = s->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
+					VMX_DecodePlane16(instance, dy ? &yd : &y, s);
 					VMX_DecodePlane16(instance, &u, s);
 					VMX_DecodePlane16(instance, &v, s);
-					VMX_DecodePlane16(instance, &a, s);
-					VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
+					VMX_DecodePlane16(instance, da ? &ad : &a, s);
+					VMX_PlanarToP216(dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
 						u.Data + s->Offset16[1], u.Stride * 2,
 						v.Data + s->Offset16[2], v.Stride * 2,
 						instance->ImageData + (i * sliceStride), instance->ImageStride,
 						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
 						s->PixelSize);
-					VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+					if (!da) VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
 						instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA, s->PixelSize);
 				}
 			}
@@ -1593,36 +1614,56 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		{
 		case VMX_IMAGE_P216:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
-				VMX_EncodePlane16(instance, &y, s);
-				VMX_EncodePlane16(instance, &u, s);
-				VMX_EncodePlane16(instance, &v, s);
+				//When the P216 Y rows are laid out exactly like the internal Y plane, full slices encode Y straight
+				//from the image (the encoder only reads it), which saves copying the Y plane first.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
+					VMX_EncodePlane16(instance, d ? &yd : &y, s);
+					VMX_EncodePlane16(instance, &u, s);
+					VMX_EncodePlane16(instance, &v, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_PA16:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
+				//Y and A straight from the image for full slices, as for P216.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				VMX_PLANE ad = a;
+				ad.Data = instance->ImageDataA;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				const bool directA = instance->ImageStrideA == a.Stride * 2;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool full = s->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
 				VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
-				VMX_A16ToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
-					a.Data + s->Offset16[3], a.Stride * 2, s->PixelSize);
-				VMX_EncodePlane16(instance, &y, s);
-				VMX_EncodePlane16(instance, &u, s);
-				VMX_EncodePlane16(instance, &v, s);
-				VMX_EncodePlane16(instance, &a, s);
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
+					if (!da) VMX_A16ToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
+						a.Data + s->Offset16[3], a.Stride * 2, s->PixelSize);
+					VMX_EncodePlane16(instance, dy ? &yd : &y, s);
+					VMX_EncodePlane16(instance, &u, s);
+					VMX_EncodePlane16(instance, &v, s);
+					VMX_EncodePlane16(instance, da ? &ad : &a, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_UYVY:

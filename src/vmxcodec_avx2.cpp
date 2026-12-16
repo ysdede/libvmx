@@ -4256,9 +4256,10 @@ void VMX_P216ToPlanar_256(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStride
 
 	for (int y = 0; y < size.height; y++)
 	{
-		memcpy(ydst + static_cast<size_t>(y) * ystride,
-		       srcY + static_cast<size_t>(y) * srcStrideY,
-		       static_cast<size_t>(width) * 2);
+		if (ydst)
+			memcpy(ydst + static_cast<size_t>(y) * ystride,
+			       srcY + static_cast<size_t>(y) * srcStrideY,
+			       static_cast<size_t>(width) * 2);
 		const BYTE* uvRow = srcUV + static_cast<size_t>(y) * srcStrideUV;
 		BYTE* uRow = udst + static_cast<size_t>(y) * ustride;
 		BYTE* vRow = vdst + static_cast<size_t>(y) * vstride;
@@ -4296,9 +4297,10 @@ void VMX_PlanarToP216_256(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE
 	const int chroma = width >> 1;
 	for (int y = 0; y < size.height; y++)
 	{
-		memcpy(dstY + static_cast<size_t>(y) * dstStrideY,
-		       ysrc + static_cast<size_t>(y) * ystride,
-		       static_cast<size_t>(width) * 2);
+		if (ysrc)
+			memcpy(dstY + static_cast<size_t>(y) * dstStrideY,
+			       ysrc + static_cast<size_t>(y) * ystride,
+			       static_cast<size_t>(width) * 2);
 		const BYTE* pU = usrc + static_cast<size_t>(y) * ustride;
 		const BYTE* pV = vsrc + static_cast<size_t>(y) * vstride;
 		BYTE* d = dstUV + static_cast<size_t>(y) * dstStrideUV;
