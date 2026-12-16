@@ -27,6 +27,19 @@
 #include "vmxcodec_avx2.h"
 #include <fstream>
 
+// Everything in this file runs only when the CPU reports both AVX2 and BMI2
+// (see the checks that set instance->avx2), so let the compiler use the BMI2
+// shift instructions (shlx/shrx/sarx). They take the count in any register and
+// do not touch the flags, which shortens the bit writer and reader loops.
+#if defined(__clang__)
+#pragma clang attribute push (__attribute__((target("bmi2"))), apply_to = function)
+#define VMX_AVX2_BMI2_PUSHED 1
+#elif defined(__GNUC__)
+#pragma GCC push_options
+#pragma GCC target("bmi2")
+#define VMX_AVX2_BMI2_PUSHED 1
+#endif
+
 #if defined(_MSC_VER)
 #define VMX_ALWAYS_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
@@ -4397,4 +4410,12 @@ int VMX_BGRXToUYVYConditionalInternal_256(BYTE* pSrc, BYTE* pSrcPrev, int srcStr
 	}
 	return changed;
 }
+#endif
+
+#if defined(VMX_AVX2_BMI2_PUSHED)
+#if defined(__clang__)
+#pragma clang attribute pop
+#else
+#pragma GCC pop_options
+#endif
 #endif
