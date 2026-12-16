@@ -727,6 +727,453 @@ static inline __attribute__((always_inline)) void VMX_IDCT256_Tail(__m256i a0, _
 	dst += stride;
 
 }
+#if defined(__GNUC__) || defined(__clang__)
+//AVX-512 (F+BW) inverse DCT for four horizontally adjacent 8x8 blocks (two block pairs, 32x8 pixels), generated
+//from the AVX2 two-block version by widening every 128-bit-lane operation to four lanes. Lane k holds block k, so
+//each block goes through exactly the same arithmetic as in the AVX2 code and the output is bit-exact.
+#define VMX_AVX512_FN __attribute__((target("avx512f,avx512bw,avx512vl,avx512dq")))
+#define VMX_B4(p) _mm512_broadcast_i64x4(_mm256_loadu_si256((const __m256i*)(p)))
+#define VMX_LOAD4ROWS(s, k) _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512( \
+	_mm_loadu_si128((const __m128i*)&(s)[k])), _mm_loadu_si128((const __m128i*)&(s)[64 + (k)]), 1), \
+	_mm_loadu_si128((const __m128i*)&(s)[128 + (k)]), 2), _mm_loadu_si128((const __m128i*)&(s)[192 + (k)]), 3)
+//Lane k holds [block k row i (8 bytes), block k row i+1 (8 bytes)]; write row i and row i+1 of all four blocks.
+#define VMX_STORE2ROWS_512(x) { \
+	__m512i t_ = _mm512_permutexvar_epi64(_mm512_setr_epi64(0, 2, 4, 6, 1, 3, 5, 7), (x)); \
+	_mm256_storeu_si256((__m256i*)dst, _mm512_castsi512_si256(t_)); dst += stride; \
+	_mm256_storeu_si256((__m256i*)dst, _mm512_extracti64x4_epi64(t_, 1)); dst += stride; }
+
+template<int NR>
+VMX_AVX512_FN static inline __attribute__((always_inline)) void VMX_IDCT512_Tail(__m512i a0, __m512i a1, __m512i a2, __m512i a3, __m512i a4, __m512i a5, __m512i a6, __m512i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+	if (2 >= NR) { a2 = _mm512_setzero_si512(); a3 = _mm512_setzero_si512(); }
+	if (4 >= NR) { a4 = _mm512_setzero_si512(); a5 = _mm512_setzero_si512(); a6 = _mm512_setzero_si512(); a7 = _mm512_setzero_si512(); }
+	//load quant
+	__m512i c0 = VMX_B4(&matrix[0]);
+	__m512i c1 = VMX_B4(&matrix[16]);
+	__m512i c2 = VMX_B4(&matrix[32]);
+	__m512i c3 = VMX_B4(&matrix[48]);
+	__m512i c4 = VMX_B4(&matrix[64]);
+	__m512i c5 = VMX_B4(&matrix[80]);
+	__m512i c6 = VMX_B4(&matrix[96]);
+	__m512i c7 = VMX_B4(&matrix[112]);
+
+	//multiply
+	a0 = _mm512_mullo_epi16(a0, c0);
+	a1 = _mm512_mullo_epi16(a1, c1);
+	a2 = _mm512_mullo_epi16(a2, c2);
+	a3 = _mm512_mullo_epi16(a3, c3);
+	a4 = _mm512_mullo_epi16(a4, c4);
+	a5 = _mm512_mullo_epi16(a5, c5);
+	a6 = _mm512_mullo_epi16(a6, c6);
+	a7 = _mm512_mullo_epi16(a7, c7);
+
+	//shift
+	a0 = _mm512_srai_epi16(a0, 4);
+	a1 = _mm512_srai_epi16(a1, 4);
+	a2 = _mm512_srai_epi16(a2, 4);
+	a3 = _mm512_srai_epi16(a3, 4);
+	a4 = _mm512_srai_epi16(a4, 4);
+	a5 = _mm512_srai_epi16(a5, 4);
+	a6 = _mm512_srai_epi16(a6, 4);
+	a7 = _mm512_srai_epi16(a7, 4);
+
+	// /////////////////////////////
+	// //////////Row 1 And row 3
+	// ////////////////////////////
+	__m512i r_xmm0 = a0;
+	__m512i r_xmm4 = a2;
+	r_xmm0 = _mm512_shufflelo_epi16(r_xmm0, 0xd8);
+	__m512i r_xmm1 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0));
+	r_xmm1 = _mm512_madd_epi16(r_xmm1, VMX_B4(&tab_i_04_256[0]));
+	__m512i r_xmm3 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0x55));
+	r_xmm0 = _mm512_shufflehi_epi16(r_xmm0, 0xd8);
+	r_xmm3 = _mm512_madd_epi16(r_xmm3, VMX_B4(&tab_i_04_256[32]));
+	__m512i r_xmm2 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xaa));
+	r_xmm0 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_madd_epi16(r_xmm2, VMX_B4(&tab_i_04_256[16]));
+	r_xmm4 = _mm512_shufflehi_epi16(r_xmm4, 0xd8);
+	r_xmm1 = _mm512_add_epi32(r_xmm1, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_shufflelo_epi16(r_xmm4, 0xd8);
+	r_xmm0 = _mm512_madd_epi16(r_xmm0, VMX_B4(&tab_i_04_256[48]));
+	__m512i r_xmm5 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0));
+	__m512i r_xmm6 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xaa));
+	r_xmm5 = _mm512_madd_epi16(r_xmm5, VMX_B4(&tab_i_26_256[0]));
+	r_xmm1 = _mm512_add_epi32(r_xmm1, r_xmm2);
+	r_xmm2 = r_xmm1;
+	__m512i r_xmm7 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0x55));
+	r_xmm6 = _mm512_madd_epi16(r_xmm6, VMX_B4(&tab_i_26_256[16]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm3);
+	r_xmm4 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_sub_epi32(r_xmm2, r_xmm0);
+	r_xmm7 = _mm512_madd_epi16(r_xmm7, VMX_B4(&tab_i_26_256[32]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm1);
+	r_xmm2 = _mm512_srai_epi32(r_xmm2, SHIFT_INV_ROW);
+	r_xmm5 = _mm512_add_epi32(r_xmm5, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_madd_epi16(r_xmm4, VMX_B4(&tab_i_26_256[48]));
+	r_xmm5 = _mm512_add_epi32(r_xmm5, r_xmm6);
+	r_xmm6 = r_xmm5;
+	r_xmm0 = _mm512_srai_epi32(r_xmm0, SHIFT_INV_ROW);
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm2, (_MM_PERM_ENUM)(0x1b));
+	__m512i row0 = _mm512_packs_epi32(r_xmm0, r_xmm2);
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm7);
+	r_xmm6 = _mm512_sub_epi32(r_xmm6, r_xmm4);
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm5);
+	r_xmm6 = _mm512_srai_epi32(r_xmm6, SHIFT_INV_ROW);
+	r_xmm4 = _mm512_srai_epi32(r_xmm4, SHIFT_INV_ROW);
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm6, (_MM_PERM_ENUM)(0x1b));
+	__m512i row2 = _mm512_packs_epi32(r_xmm4, r_xmm6);
+	if (2 >= NR) row2 = _mm512_setzero_si512();
+	// /////////////////////////////
+	// //////////Row 5 And row 7
+	// ////////////////////////////
+	r_xmm0 = a4;
+	r_xmm4 = a6;
+	r_xmm0 = _mm512_shufflelo_epi16(r_xmm0, 0xd8);
+	r_xmm1 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0));
+	r_xmm1 = _mm512_madd_epi16(r_xmm1, VMX_B4(&tab_i_04_256[0]));
+	r_xmm3 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0x55));
+	r_xmm0 = _mm512_shufflehi_epi16(r_xmm0, 0xd8);
+	r_xmm3 = _mm512_madd_epi16(r_xmm3, VMX_B4(&tab_i_04_256[32]));
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xaa));
+	r_xmm0 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_madd_epi16(r_xmm2, VMX_B4(&tab_i_04_256[16]));
+	r_xmm4 = _mm512_shufflehi_epi16(r_xmm4, 0xd8);
+	r_xmm1 = _mm512_add_epi32(r_xmm1, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_shufflelo_epi16(r_xmm4, 0xd8);
+	r_xmm0 = _mm512_madd_epi16(r_xmm0, VMX_B4(&tab_i_04_256[48]));
+	r_xmm5 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0));
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xaa));
+	r_xmm5 = _mm512_madd_epi16(r_xmm5, VMX_B4(&tab_i_26_256[0]));
+	r_xmm1 = _mm512_add_epi32(r_xmm1, r_xmm2);
+	r_xmm2 = r_xmm1;
+	r_xmm7 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0x55));
+	r_xmm6 = _mm512_madd_epi16(r_xmm6, VMX_B4(&tab_i_26_256[16]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm3);
+	r_xmm4 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_sub_epi32(r_xmm2, r_xmm0);
+	r_xmm7 = _mm512_madd_epi16(r_xmm7, VMX_B4(&tab_i_26_256[32]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm1);
+	r_xmm2 = _mm512_srai_epi32(r_xmm2, SHIFT_INV_ROW);
+	r_xmm5 = _mm512_add_epi32(r_xmm5, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_madd_epi16(r_xmm4, VMX_B4(&tab_i_26_256[48]));
+	r_xmm5 = _mm512_add_epi32(r_xmm5, r_xmm6);
+	r_xmm6 = r_xmm5;
+	r_xmm0 = _mm512_srai_epi32(r_xmm0, SHIFT_INV_ROW);
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm2, (_MM_PERM_ENUM)(0x1b));
+	__m512i row4 = _mm512_packs_epi32(r_xmm0, r_xmm2);
+	if (4 >= NR) row4 = _mm512_setzero_si512();
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm7);
+	r_xmm6 = _mm512_sub_epi32(r_xmm6, r_xmm4);
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm5);
+	r_xmm6 = _mm512_srai_epi32(r_xmm6, SHIFT_INV_ROW);
+	r_xmm4 = _mm512_srai_epi32(r_xmm4, SHIFT_INV_ROW);
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm6, (_MM_PERM_ENUM)(0x1b));
+	__m512i row6 = _mm512_packs_epi32(r_xmm4, r_xmm6);
+	if (6 >= NR) row6 = _mm512_setzero_si512();
+	// /////////////////////////////
+	// //////////Row 4 And row 2
+	// ////////////////////////////
+	r_xmm0 = a3;
+	r_xmm4 = a1;
+	r_xmm0 = _mm512_shufflelo_epi16(r_xmm0, 0xd8);
+	r_xmm1 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0));
+	r_xmm1 = _mm512_madd_epi16(r_xmm1, VMX_B4(&tab_i_35_256[0]));
+	r_xmm3 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0x55));
+	r_xmm0 = _mm512_shufflehi_epi16(r_xmm0, 0xd8);
+	r_xmm3 = _mm512_madd_epi16(r_xmm3, VMX_B4(&tab_i_35_256[32]));
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xaa));
+	r_xmm0 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_madd_epi16(r_xmm2, VMX_B4(&tab_i_35_256[16]));
+	r_xmm4 = _mm512_shufflehi_epi16(r_xmm4, 0xd8);
+	r_xmm1 = _mm512_add_epi32(r_xmm1, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_shufflelo_epi16(r_xmm4, 0xd8);
+	r_xmm0 = _mm512_madd_epi16(r_xmm0, VMX_B4(&tab_i_35_256[48]));
+	r_xmm5 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0));
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xaa));
+	r_xmm5 = _mm512_madd_epi16(r_xmm5, VMX_B4(&tab_i_17_256[0]));
+	r_xmm1 = _mm512_add_epi32(r_xmm1, r_xmm2);
+	r_xmm2 = r_xmm1;
+	r_xmm7 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0x55));
+	r_xmm6 = _mm512_madd_epi16(r_xmm6, VMX_B4(&tab_i_17_256[16]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm3);
+	r_xmm4 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_sub_epi32(r_xmm2, r_xmm0);
+	r_xmm7 = _mm512_madd_epi16(r_xmm7, VMX_B4(&tab_i_17_256[32]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm1);
+	r_xmm2 = _mm512_srai_epi32(r_xmm2, SHIFT_INV_ROW);
+	r_xmm5 = _mm512_add_epi32(r_xmm5, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_madd_epi16(r_xmm4, VMX_B4(&tab_i_17_256[48]));
+	r_xmm5 = _mm512_add_epi32(r_xmm5, r_xmm6);
+	r_xmm6 = r_xmm5;
+	r_xmm0 = _mm512_srai_epi32(r_xmm0, SHIFT_INV_ROW);
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm2, (_MM_PERM_ENUM)(0x1b));
+	__m512i row3 = _mm512_packs_epi32(r_xmm0, r_xmm2);
+	if (3 >= NR) row3 = _mm512_setzero_si512();
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm7);
+	r_xmm6 = _mm512_sub_epi32(r_xmm6, r_xmm4);
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm5);
+	r_xmm6 = _mm512_srai_epi32(r_xmm6, SHIFT_INV_ROW);
+	r_xmm4 = _mm512_srai_epi32(r_xmm4, SHIFT_INV_ROW);
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm6, (_MM_PERM_ENUM)(0x1b));
+	__m512i row1 = _mm512_packs_epi32(r_xmm4, r_xmm6);
+	if (1 >= NR) row1 = _mm512_setzero_si512();
+	// /////////////////////////////
+	// //////////Row 6 And row 8
+	// ////////////////////////////
+	r_xmm0 = a5;
+	r_xmm4 = a7;
+	r_xmm0 = _mm512_shufflelo_epi16(r_xmm0, 0xd8);
+	r_xmm1 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0));
+	r_xmm1 = _mm512_madd_epi16(r_xmm1, VMX_B4(&tab_i_35_256[0]));
+	r_xmm3 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0x55));
+	r_xmm0 = _mm512_shufflehi_epi16(r_xmm0, 0xd8);
+	r_xmm3 = _mm512_madd_epi16(r_xmm3, VMX_B4(&tab_i_35_256[32]));
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xaa));
+	r_xmm0 = _mm512_shuffle_epi32(r_xmm0, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_madd_epi16(r_xmm2, VMX_B4(&tab_i_35_256[16]));
+	r_xmm4 = _mm512_shufflehi_epi16(r_xmm4, 0xd8);
+	r_xmm1 = _mm512_add_epi32(r_xmm1, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_shufflelo_epi16(r_xmm4, 0xd8);
+	r_xmm0 = _mm512_madd_epi16(r_xmm0, VMX_B4(&tab_i_35_256[48]));
+	r_xmm5 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0));
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xaa));
+	r_xmm5 = _mm512_madd_epi16(r_xmm5, VMX_B4(&tab_i_17_256[0]));
+	r_xmm1 = _mm512_add_epi32(r_xmm1, r_xmm2);
+	r_xmm2 = r_xmm1;
+	r_xmm7 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0x55));
+	r_xmm6 = _mm512_madd_epi16(r_xmm6, VMX_B4(&tab_i_17_256[16]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm3);
+	r_xmm4 = _mm512_shuffle_epi32(r_xmm4, (_MM_PERM_ENUM)(0xff));
+	r_xmm2 = _mm512_sub_epi32(r_xmm2, r_xmm0);
+	r_xmm7 = _mm512_madd_epi16(r_xmm7, VMX_B4(&tab_i_17_256[32]));
+	r_xmm0 = _mm512_add_epi32(r_xmm0, r_xmm1);
+	r_xmm2 = _mm512_srai_epi32(r_xmm2, SHIFT_INV_ROW);
+	r_xmm5 = _mm512_add_epi32(r_xmm5, VMX_B4(round_inv_row_256));
+	r_xmm4 = _mm512_madd_epi16(r_xmm4, VMX_B4(&tab_i_17_256[48]));
+	r_xmm5 = _mm512_add_epi32(r_xmm5, r_xmm6);
+	r_xmm6 = r_xmm5;
+	r_xmm0 = _mm512_srai_epi32(r_xmm0, SHIFT_INV_ROW);
+	r_xmm2 = _mm512_shuffle_epi32(r_xmm2, (_MM_PERM_ENUM)(0x1b));
+	__m512i row5 = _mm512_packs_epi32(r_xmm0, r_xmm2);
+	if (5 >= NR) row5 = _mm512_setzero_si512();
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm7);
+	r_xmm6 = _mm512_sub_epi32(r_xmm6, r_xmm4);
+	r_xmm4 = _mm512_add_epi32(r_xmm4, r_xmm5);
+	r_xmm6 = _mm512_srai_epi32(r_xmm6, SHIFT_INV_ROW);
+	r_xmm4 = _mm512_srai_epi32(r_xmm4, SHIFT_INV_ROW);
+	r_xmm6 = _mm512_shuffle_epi32(r_xmm6, (_MM_PERM_ENUM)(0x1b));
+	__m512i row7 = _mm512_packs_epi32(r_xmm4, r_xmm6);
+	if (7 >= NR) row7 = _mm512_setzero_si512();
+	r_xmm1 = VMX_B4(tg_3_16_256);
+	r_xmm2 = row5;
+	r_xmm3 = row3;
+	r_xmm0 = _mm512_mulhi_epi16(row5, r_xmm1);
+	r_xmm1 = _mm512_mulhi_epi16(r_xmm1, r_xmm3);
+	r_xmm5 = VMX_B4(tg_1_16_256);
+	r_xmm6 = row7;
+	r_xmm4 = _mm512_mulhi_epi16(row7, r_xmm5);
+	r_xmm0 = _mm512_adds_epi16(r_xmm0, r_xmm2);
+	r_xmm5 = _mm512_mulhi_epi16(r_xmm5, row1);
+	r_xmm1 = _mm512_adds_epi16(r_xmm1, r_xmm3);
+	r_xmm7 = row6;
+	r_xmm0 = _mm512_adds_epi16(r_xmm0, r_xmm3);
+	r_xmm3 = VMX_B4(tg_2_16_256);
+	r_xmm2 = _mm512_subs_epi16(r_xmm2, r_xmm1);
+	r_xmm7 = _mm512_mulhi_epi16(r_xmm7, r_xmm3);
+	r_xmm1 = r_xmm0;
+	r_xmm3 = _mm512_mulhi_epi16(r_xmm3, row2);
+	r_xmm5 = _mm512_subs_epi16(r_xmm5, r_xmm6);
+	r_xmm4 = _mm512_adds_epi16(r_xmm4, row1);
+	r_xmm0 = _mm512_adds_epi16(r_xmm0, r_xmm4);
+	r_xmm0 = _mm512_adds_epi16(r_xmm0, VMX_B4(one_corr_256));
+	r_xmm4 = _mm512_subs_epi16(r_xmm4, r_xmm1);
+	r_xmm6 = r_xmm5;
+	r_xmm5 = _mm512_subs_epi16(r_xmm5, r_xmm2);
+	r_xmm5 = _mm512_adds_epi16(r_xmm5, VMX_B4(one_corr_256));
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, r_xmm2);
+	__m512i temp7 = r_xmm0;
+	r_xmm1 = r_xmm4;
+	r_xmm0 = VMX_B4(cos_4_16_256);
+	r_xmm4 = _mm512_adds_epi16(r_xmm4, r_xmm5);
+	r_xmm2 = VMX_B4(cos_4_16_256);
+	r_xmm2 = _mm512_mulhi_epi16(r_xmm2, r_xmm4);
+	__m512i temp3 = r_xmm6;
+	r_xmm1 = _mm512_subs_epi16(r_xmm1, r_xmm5);
+	r_xmm7 = _mm512_adds_epi16(r_xmm7, row2);
+	r_xmm3 = _mm512_subs_epi16(r_xmm3, row6);
+	r_xmm6 = row0;
+	r_xmm0 = _mm512_mulhi_epi16(r_xmm0, r_xmm1);
+	r_xmm5 = row4;
+	r_xmm5 = _mm512_adds_epi16(r_xmm5, r_xmm6);
+	r_xmm6 = _mm512_subs_epi16(r_xmm6, row4);
+	r_xmm4 = _mm512_adds_epi16(r_xmm4, r_xmm2);
+	r_xmm4 = _mm512_or_si512(r_xmm4, VMX_B4(one_corr_256));
+	r_xmm0 = _mm512_adds_epi16(r_xmm0, r_xmm1);
+	r_xmm0 = _mm512_or_si512(r_xmm0, VMX_B4(one_corr_256));
+	r_xmm2 = r_xmm5;
+	r_xmm5 = _mm512_adds_epi16(r_xmm5, r_xmm7);
+	r_xmm1 = r_xmm6;
+	r_xmm5 = _mm512_adds_epi16(r_xmm5, VMX_B4(round_inv_col_256));
+	r_xmm2 = _mm512_subs_epi16(r_xmm2, r_xmm7);
+	r_xmm7 = temp7;
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, r_xmm3);
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, VMX_B4(round_inv_col_256));
+	r_xmm7 = _mm512_adds_epi16(r_xmm7, r_xmm5);
+	r_xmm7 = _mm512_srai_epi16(r_xmm7, SHIFT_INV_COL);
+	r_xmm1 = _mm512_subs_epi16(r_xmm1, r_xmm3);
+	r_xmm1 = _mm512_adds_epi16(r_xmm1, VMX_B4(round_inv_corr_256));
+	r_xmm3 = r_xmm6;
+	r_xmm2 = _mm512_adds_epi16(r_xmm2, VMX_B4(round_inv_corr_256));
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, r_xmm4);
+
+	__m512i vadd = _mm512_set1_epi16(addVal);
+	r_xmm7 = _mm512_adds_epi16(r_xmm7, vadd);
+
+	r_xmm6 = _mm512_srai_epi16(r_xmm6, SHIFT_INV_COL);
+
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, vadd);
+	r_xmm6 = _mm512_packus_epi16(r_xmm7, r_xmm6);
+
+	r_xmm7 = r_xmm1;
+	r_xmm1 = _mm512_adds_epi16(r_xmm1, r_xmm0);
+
+	r_xmm1 = _mm512_srai_epi16(r_xmm1, SHIFT_INV_COL);
+
+	VMX_STORE2ROWS_512(r_xmm6);
+
+	r_xmm6 = temp3;
+	r_xmm7 = _mm512_subs_epi16(r_xmm7, r_xmm0);
+	r_xmm7 = _mm512_srai_epi16(r_xmm7, SHIFT_INV_COL);
+
+	r_xmm1 = _mm512_adds_epi16(r_xmm1, vadd);
+
+	r_xmm5 = _mm512_subs_epi16(r_xmm5, temp7);
+	r_xmm5 = _mm512_srai_epi16(r_xmm5, SHIFT_INV_COL);
+
+	r_xmm5 = _mm512_adds_epi16(r_xmm5, vadd);
+
+	r_xmm3 = _mm512_subs_epi16(r_xmm3, r_xmm4);
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, r_xmm2);
+	r_xmm2 = _mm512_subs_epi16(r_xmm2, temp3);
+	r_xmm6 = _mm512_srai_epi16(r_xmm6, SHIFT_INV_COL);
+	r_xmm2 = _mm512_srai_epi16(r_xmm2, SHIFT_INV_COL);
+
+	r_xmm6 = _mm512_adds_epi16(r_xmm6, vadd);
+	r_xmm6 = _mm512_packus_epi16(r_xmm1, r_xmm6);
+
+	r_xmm3 = _mm512_srai_epi16(r_xmm3, SHIFT_INV_COL);
+
+	r_xmm2 = _mm512_adds_epi16(r_xmm2, vadd);
+
+	r_xmm7 = _mm512_adds_epi16(r_xmm7, vadd);
+
+	r_xmm7 = _mm512_packus_epi16(r_xmm2, r_xmm7);
+
+	VMX_STORE2ROWS_512(r_xmm6);
+
+	VMX_STORE2ROWS_512(r_xmm7);
+
+	r_xmm3 = _mm512_adds_epi16(r_xmm3, vadd);
+	r_xmm3 = _mm512_packus_epi16(r_xmm3, r_xmm5);
+
+	VMX_STORE2ROWS_512(r_xmm3);
+
+}
+
+VMX_AVX512_FN void VMX_ZIG_INVQUANTIZE_IDCT_8X8_512(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+
+	//load 8x8x16x2
+	__m512i a0 = VMX_LOAD4ROWS(src, 0);
+	__m512i a1 = VMX_LOAD4ROWS(src, 8);
+	__m512i a2 = VMX_LOAD4ROWS(src, 16);
+	__m512i a3 = VMX_LOAD4ROWS(src, 24);
+	__m512i a4 = VMX_LOAD4ROWS(src, 32);
+	__m512i a5 = VMX_LOAD4ROWS(src, 40);
+	__m512i a6 = VMX_LOAD4ROWS(src, 48);
+	__m512i a7 = VMX_LOAD4ROWS(src, 56);
+
+	//Inverse Zig Zag ~47 instructions. Around 40% faster than a loop
+	__m512i v0 = _mm512_shuffle_epi8(a0, _mm512_broadcast_i32x4(_mm_set_epi8(7, 6, 15, 14, 9, 8, 5, 4, 13, 12, 11, 10, 3, 2, 1, 0))); //0,1,5,6,2,4,7,3
+	__m512i v1 = _mm512_shuffle_epi8(a1, _mm512_broadcast_i32x4(_mm_set_epi8(7, 6, 3, 2, 15, 14, 13, 12, 11, 10, 9, 8, 1, 0, 5, 4))); //10,8,12,13,14,15,9,11
+	__m512i v3 = _mm512_shuffle_epi8(a3, _mm512_broadcast_i32x4(_mm_set_epi8(9, 8, 7, 6, 13, 12, 3, 2, 11, 10, 5, 4, 15, 14, 1, 0))); //24,31,26,29,25,30,27,28
+
+	//a0 0, 1, 5, 6, 14, 15, 27, 28, 
+	a0 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x30)), v0, v1); //-,0,0,0,14,15,-,-
+	a0 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0xC0)), a0, v3); //-,-,-,-,-,-,27,28
+
+	__m512i v2 = _mm512_shuffle_epi8(a2, _mm512_broadcast_i32x4(_mm_set_epi8(5, 4, 13, 12, 9, 8, 1, 0, 3, 2, 15, 14, 7, 6, 11, 10))); //21,19,23,17,16,20,22,18
+	__m512i v5 = _mm512_shuffle_epi8(a5, _mm512_broadcast_i32x4(_mm_set_epi8(7, 6, 3, 2, 11, 10, 13, 12, 15, 14, 5, 4, 9, 8, 1, 0))); //40,44,42,47,46,45,41,43
+
+	//a2 3, 8, 12, 17, 25, 30, 41, 43,
+	a2 = _mm512_bsrli_epi128(v0, 14); //3
+	a2 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x30)), a2, v3); //25,30
+	a2 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x6)), a2, v1); //8,12
+	a2 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x8)), a2, v2); //-,-,-,17,-,-,-,-
+	a2 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0xC0)), a2, v5); //-,-,-,-,-,-,41,43
+
+	//v3 = _mm_shuffle_epi8(a3, _mm_set_epi8(-1, -1, 11, 10, 5, 4, 15, 14, 1, 0, -1, -1, -1, -1, -1, -1)); //-,-,-,24,31,26,29,-
+	v3 = _mm512_bslli_epi128(v3, 6);
+	__m512i v4 = _mm512_shuffle_epi8(a4, _mm512_broadcast_i32x4(_mm_set_epi8(13, 12, 3, 2, 5, 4, 15, 14, 1, 0, 11, 10, 9, 8, 7, 6))); //35,36,37,32,39,34,33,38
+
+	//a1 2, 4, 7, 13, 16, 26, 29, 42,
+	v0 = _mm512_bsrli_epi128(v0, 8); //2,4,7,3,0,0,0,0
+	a1 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x8)), v0, v1); //13
+	a1 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x10)), a1, v2); //-,-,-,-,16,-,-,-
+	a1 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x60)), a1, v3); //-,-,-,-,-,26,29,-
+
+	__m512i v6 = _mm512_shuffle_epi8(a6, _mm512_broadcast_i32x4(_mm_set_epi8(13, 12, 9, 8, -1, -1, 5, 4, 3, 2, 1, 0, -1, -1, -1, -1))); //-,-,48,49,50,-,52,54
+	__m512i v7 = _mm512_shuffle_epi8(a7, _mm512_broadcast_i32x4(_mm_set_epi8(15, 14, 13, 12, 5, 4, 3, 2, 11, 10, 7, 6, 1, 0, 9, 8))); //60,56,59,61,57,58,62,63
+
+	//a4 10, 19, 23, 32, 39, 45, 52, 54, 
+	a4 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0xC0)), v1, v6); //10 + 52,54
+	a4 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x6)), a4, v2); //-,19,23,-,-,-,-,-
+	a4 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x18)), a4, v4); //32,39
+	a4 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x20)), a4, v5); //45
+
+	__m512i x6 = _mm512_shuffle_epi8(a6, _mm512_broadcast_i32x4(_mm_set_epi8(11, 10, 15, 14, 7, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1))); //-,-,-,-,-,51,55,53
+
+	//a3 9, 11, 18, 24, 31, 40, 44, 53, 
+	a3 = _mm512_bsrli_epi128(v1, 12); //9,11,-,-,-,-,-,-
+	a3 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x18)), a3, v3); //-,-,-,24,31,-,-,-
+	a3 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x80)), a3, x6); //53
+
+	//a7 35, 36, 48, 49, 57, 58, 62, 63 
+	a7 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x3)), v7, v4); //-,-,-,-,57,58,62,63 + //35,36
+	a7 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0xC)), a7, v6); //48,49
+
+	//a6 21, 34, 37, 47, 50, 56, 59, 61,
+	a6 = _mm512_bslli_epi128(v7, 8); //-,-,-,-,56,59,61
+	a6 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x4)), a6, v4); //-,-,37,-,-,-,-,-
+	a6 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x10)), a6, v6); //50
+	a6 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x8)), a6, v5); //47
+	a6 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x1)), a6, v2); //21
+
+	v4 = _mm512_bsrli_epi128(v4, 8); //-,34,33,38,-,-,-,-
+
+	//a5 20, 22, 33, 38, 46, 51, 55, 60,
+	v2 = _mm512_bsrli_epi128(v2, 10);
+	a5 = _mm512_bslli_epi128(v7, 14); //-,-,-,-,-,-,60
+	a5 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0xC)), a5, v4); //33,38
+	a5 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x3)), a5, v2); //20,22
+	a5 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x10)), a5, v5); //46
+	a5 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x60)), a5, x6); //51,55
+
+	a6 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x2)), a6, v4); //34
+	a3 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x4)), a3, v2); //18
+
+	v5 = _mm512_bslli_epi128(v5, 10); //-,-,-,-,-,40,44,42
+	a3 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x60)), a3, v5); //40,44
+	a1 = _mm512_mask_blend_epi16((__mmask32)(0x01010101u * (unsigned)(0x80)), a1, v5); //42
+
+
+	__m512i o23 = _mm512_or_si512(a2, a3);
+	__m512i o47 = _mm512_or_si512(_mm512_or_si512(a4, a5), _mm512_or_si512(a6, a7));
+	if ((_mm512_test_epi64_mask(o47, o47) == 0)) {
+		if ((_mm512_test_epi64_mask(o23, o23) == 0)) VMX_IDCT512_Tail<2>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+		else VMX_IDCT512_Tail<4>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+	} else VMX_IDCT512_Tail<8>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+}
+#endif
+
 
 
 //Rest of the IDCT after the de-zigzag. Coefficient rows NR-7 are known to be zero,
@@ -3643,6 +4090,16 @@ alignas(64) static const GolombLookup2 GolombLookup2Lut[] = {
 	} \
 }
 
+//AVX-512 F/BW/VL/DQ with OS support for the ZMM state: the four-block IDCT is used only where the CPU has it.
+static bool VMX_DetectAVX512()
+{
+#if defined(__GNUC__) || defined(__clang__)
+	return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq");
+#else
+	return false;
+#endif
+}
+
 struct VMX_PairScratch
 {
 	short* Coef[2] = { nullptr, nullptr };
@@ -3676,7 +4133,8 @@ static inline void VMX_ClearCoefBlock256(short* block)
 	_mm256_storeu_si256((__m256i*)(block + 48), zero);
 }
 
-static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
+template<bool USE512>
+static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
 {
 	buffer_t b = 0;
 	buffer_t bc = 0;
@@ -3698,6 +4156,44 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
+			//Two adjacent pairs that both need the full IDCT: one AVX-512 IDCT for all four blocks.
+			//DC symbols are still read in block order, so the parse and the output are unchanged.
+#if defined(__GNUC__) || defined(__clang__)
+			if (USE512 && x + 16 < stride && (f[0] & f[1] & f[2] & f[3]))
+			{
+				for (int z = 0; z < 4; z++)
+				{
+					short* cb = blk + z * 64;
+					GETBIT(dataDC, b);
+					if (b)
+					{
+						GETBIT(dataDC, b);
+					}
+					else {
+						GETZEROS(dataDC, bc);
+						bc += 2;
+						GETBITS(dataDC, bc, val);
+						cb[0] = GetIntFrom2MagSign((val - 1));
+						cb[0] = static_cast<short>(static_cast<int>(cb[0]) * (1 << dcshift));
+					}
+					cb[0] += dcPred;
+					dcPred = cb[0];
+				}
+				VMX_ZIG_INVQUANTIZE_IDCT_8X8_512(blk, matrix256, (BYTE*)pDst, stride, shift);
+				//All four flags are set, so all four blocks are cleared (see the lazy clear below).
+				const __m256i zero4 = _mm256_setzero_si256();
+				for (int k = 0; k < 16; k++) _mm256_store_si256((__m256i*)(blk + k * 16), zero4);
+				f[0] = 0;
+				f[1] = 0;
+				f[2] = 0;
+				f[3] = 0;
+				pDst += 32;
+				blk += 256;
+				f += 4;
+				x += 16;
+				continue;
+			}
+#endif
 			short* TempBlockA = blk;
 			short* TempBlockB = blk + 64;
 			short* CurrentBlock = TempBlockA;
@@ -3759,6 +4255,44 @@ static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	FLUSHREMAININGREADBITS(dataAC);
 	s->AC = dataAC;
 	s->DC = dataDC;
+}
+
+//On an AVX-512 host, only pay for the per-pair four-block check when most blocks in the
+//slice have AC coefficients (dense content); smooth/flat content keeps the plain AVX2 loop.
+static inline bool VMX_TailDense8(const BYTE* flags, int stride)
+{
+	const int blocks = (stride >> 3) * (VMX_SLICE_HEIGHT >> 3);
+	const int need = (blocks * 3) / 4;
+	const __m256i zero = _mm256_setzero_si256();
+	int count = 0;
+	int i = 0;
+	for (; i + 32 <= blocks; i += 32)
+	{
+		const __m256i v = _mm256_loadu_si256((const __m256i*)(flags + i));
+		const __m256i nz = _mm256_xor_si256(_mm256_cmpeq_epi8(v, zero), _mm256_set1_epi8(-1));
+#if defined(_MSC_VER)
+		count += (int)__popcnt((unsigned)_mm256_movemask_epi8(nz));
+#else
+		count += __builtin_popcount((unsigned)_mm256_movemask_epi8(nz));
+#endif
+		if (count > need) return true;
+	}
+	for (; i < blocks; i++)
+	{
+		if (flags[i] && ++count > need) return true;
+	}
+	return false;
+}
+
+static void VMX_DecodePlaneTail256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
+{
+	static const bool has512 = VMX_DetectAVX512();
+	if (has512 && VMX_TailDense8(flags, pPlane->Stride))
+	{
+		VMX_DecodePlaneTail256T<true>(instance, pPlane, s, dataAC, termsToDecode, coef, flags);
+		return;
+	}
+	VMX_DecodePlaneTail256T<false>(instance, pPlane, s, dataAC, termsToDecode, coef, flags);
 }
 
 void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
