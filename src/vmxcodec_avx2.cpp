@@ -1675,6 +1675,8 @@ static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0
 
 }
 
+#include "vmxcodec_avx2_fdct512.inc"
+
 // Where the 8-bit samples of a 16x8 block pair come from.
 // PLANAR: a plane, 16 bytes per row. The others read the packed UYVY source directly,
 // so the encoder can skip VMX_UYVYToPlanar: UYVY_Y takes the Y of 16 pixels (32 bytes),
@@ -2998,6 +3000,10 @@ static inline bool VMX_IsFlatPair16(const BYTE* src, int stride)
 }
 
 // src/srcStride: where the samples come from (a plane, or the packed UYVY slice, see VMX_SRC_*).
+#if defined(__GNUC__) || defined(__clang__)
+static bool VMX_DetectAVX512();
+#endif
+
 // The block layout and the bitstream are the same for every source.
 template<int SRC>
 static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s, const BYTE* src, int srcStride)
@@ -3038,6 +3044,9 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 	unsigned short* matrix = instance->EncodeMatrix256;
 	const VMX_FlatDCTable* flat = VMX_GetFlatDCTable(matrix);
 	const int flatIdx = addVal ? 1 : 0;
+#if defined(__GNUC__) || defined(__clang__)
+	const bool has512 = VMX_DetectAVX512();
+#endif
 
 	short* pos = TempBlock;
 	short* end;
@@ -3074,32 +3083,85 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 		const BYTE* rowStart = src;
 		for (int x = 0; x < stride; x += 16)
 		{
-			BYTE va, vb;
-			if (VMX_IsFlatPair<SRC>(src, srcStrideEff, &va, &vb))
-			{
-				if (flat->ok[flatIdx][va] && flat->ok[flatIdx][vb])
-				{
-					src += srcStep;
-					dc1 = flat->dc[flatIdx][va];
-					dc1 += dcround;
-					dc1 >>= dcshift;
-					dc2 = flat->dc[flatIdx][vb];
-					dc2 += dcround;
-					dc2 >>= dcshift;
-
-					EncodeDC(dataDC, (dc1 - dcPred));
-					dcPred = dc1;
-					EncodeDC(dataDC, (dc2 - dcPred));
-					dcPred = dc2;
-					EmitBitsMax(dataDC);
-					numZeros += 128;
-					continue;
-				}
-			}
-
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_256T<SRC>(src, srcStrideEff, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			src += srcStep;
+			__m256i h0, h1, h2, h3, h4, h5, h6, h7;
+			int pairs = 1;
+			bool haveCoeffs = false;
+#if defined(__GNUC__) || defined(__clang__)
+			if (SRC == VMX_SRC_PLANAR && has512 && x + 16 < stride)
+			{
+				BYTE va = 0, vb = 0, vc = 0, vd = 0;
+				bool flat1 = VMX_IsFlatPair<VMX_SRC_PLANAR>(src, srcStrideEff, &va, &vb) && flat->ok[flatIdx][va] && flat->ok[flatIdx][vb];
+				if (flat1)
+				{
+					bool flat2 = VMX_IsFlatPair<VMX_SRC_PLANAR>(src + 16, srcStrideEff, &vc, &vd) && flat->ok[flatIdx][vc] && flat->ok[flatIdx][vd];
+					if (flat2)
+					{
+						const BYTE vals[4] = { va, vb, vc, vd };
+						for (int z = 0; z < 4; z++)
+						{
+							dc1 = flat->dc[flatIdx][vals[z]];
+							dc1 += dcround;
+							dc1 >>= dcshift;
+							EncodeDC(dataDC, (dc1 - dcPred));
+							dcPred = dc1;
+							if (z & 1)
+							{
+								EmitBitsMax(dataDC);
+								numZeros += 128;
+							}
+						}
+						src += 32;
+						x += 16;
+						continue;
+					}
+				}
+				VMX_COEF4_512 c4;
+				VMX_FDCT_QUAD_512_8(src, srcStrideEff, matrix, addVal, &c4);
+				a0 = c4.lo[0]; a1 = c4.lo[1]; a2 = c4.lo[2]; a3 = c4.lo[3];
+				a4 = c4.lo[4]; a5 = c4.lo[5]; a6 = c4.lo[6]; a7 = c4.lo[7];
+				h0 = c4.hi[0]; h1 = c4.hi[1]; h2 = c4.hi[2]; h3 = c4.hi[3];
+				h4 = c4.hi[4]; h5 = c4.hi[5]; h6 = c4.hi[6]; h7 = c4.hi[7];
+				src += 32;
+				x += 16;
+				pairs = 2;
+				haveCoeffs = true;
+			}
+#endif
+			if (!haveCoeffs)
+			{
+				BYTE va, vb;
+				if (VMX_IsFlatPair<SRC>(src, srcStrideEff, &va, &vb))
+				{
+					if (flat->ok[flatIdx][va] && flat->ok[flatIdx][vb])
+					{
+						src += srcStep;
+						dc1 = flat->dc[flatIdx][va];
+						dc1 += dcround;
+						dc1 >>= dcshift;
+						dc2 = flat->dc[flatIdx][vb];
+						dc2 += dcround;
+						dc2 >>= dcshift;
+
+						EncodeDC(dataDC, (dc1 - dcPred));
+						dcPred = dc1;
+						EncodeDC(dataDC, (dc2 - dcPred));
+						dcPred = dc2;
+						EmitBitsMax(dataDC);
+						numZeros += 128;
+						continue;
+					}
+				}
+				VMX_FDCT_8X8_QUANT_ZIG_256T<SRC>(src, srcStrideEff, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+				src += srcStep;
+			}
+			for (int q = 0; q < pairs; q++)
+			{
+				if (q)
+				{
+					a0 = h0; a1 = h1; a2 = h2; a3 = h3;
+					a4 = h4; a5 = h5; a6 = h6; a7 = h7;
+				}
 
 			__m256i b0, b2,b4, b6;
 			b0 = _mm256_packs_epi16(a0, a1);  //128A = two rows of first block 128B = two rows of second block
@@ -3224,6 +3286,7 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 					half = TempBlock2;
 				}
 			}
+			}
 		}
 		src = rowStart + 8 * srcStrideEff; //the source stride can be wider than one row of blocks (interlaced fields)
 	}
@@ -3296,6 +3359,9 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	GolombZeroCodeLookup zeroLut;
 	const VMX_FlatDCTable16* flat = VMX_GetFlatDCTable16(matrix);
 	const int flatIdx = addVal ? 1 : 0;
+#if defined(__GNUC__) || defined(__clang__)
+	const bool has512 = VMX_DetectAVX512();
+#endif
 
 	//Same AC bit writer as VMX_EncodePlaneInternal256, kept as (acc, cnt, sp): the low cnt bits of acc are pending (cnt < 8 after every flush).
 	//Each symbol is one shift/or into acc and one branchless 8-byte store, so the serial dependency per symbol is
@@ -3325,36 +3391,94 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	{
 		for (int x = 0; x < stride; x += 32)
 		{
-			if (VMX_IsFlatPair16(src, stride))
-			{
-				uint16_t va, vb;
-				memcpy(&va, src, 2);
-				memcpy(&vb, src + 16, 2);
-				const int ia = va >> 6;
-				const int ib = vb >> 6;
-				if (flat->ok[flatIdx][ia] && flat->ok[flatIdx][ib])
-				{
-					src += 32;
-					dc1 = flat->dc[flatIdx][ia];
-					dc1 += dcround;
-					dc1 >>= dcshift;
-					dc2 = flat->dc[flatIdx][ib];
-					dc2 += dcround;
-					dc2 >>= dcshift;
-
-					EncodeDC(dataDC, (dc1 - dcPred));
-					dcPred = dc1;
-					EncodeDC(dataDC, (dc2 - dcPred));
-					dcPred = dc2;
-					EmitBitsMax(dataDC);
-					numZeros += 128;
-					continue;
-				}
-			}
-
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			src += 32;
+			__m256i h0, h1, h2, h3, h4, h5, h6, h7;
+			int pairs = 1;
+			bool haveCoeffs = false;
+#if defined(__GNUC__) || defined(__clang__)
+			if (has512 && x + 32 < stride)
+			{
+				if (VMX_IsFlatPair16(src, stride))
+				{
+					uint16_t va, vb, vc, vd;
+					memcpy(&va, src, 2); memcpy(&vb, src + 16, 2);
+					uint32_t ia = va >> 6, ib = vb >> 6;
+					if (flat->ok[flatIdx][ia] && flat->ok[flatIdx][ib] && VMX_IsFlatPair16(src + 32, stride))
+					{
+						memcpy(&vc, src + 32, 2); memcpy(&vd, src + 48, 2);
+						uint32_t ic = vc >> 6, id = vd >> 6;
+						if (flat->ok[flatIdx][ic] && flat->ok[flatIdx][id])
+						{
+							const uint32_t idx[4] = { ia, ib, ic, id };
+							for (int z = 0; z < 4; z++)
+							{
+								dc1 = flat->dc[flatIdx][idx[z]];
+								dc1 += dcround;
+								dc1 >>= dcshift;
+								EncodeDC(dataDC, (dc1 - dcPred));
+								dcPred = dc1;
+								if (z & 1)
+								{
+									EmitBitsMax(dataDC);
+									numZeros += 128;
+								}
+							}
+							src += 64;
+							x += 32;
+							continue;
+						}
+					}
+				}
+				VMX_COEF4_512 c4;
+				VMX_FDCT_QUAD_512_16(src, stride, matrix, addVal, &c4);
+				a0 = c4.lo[0]; a1 = c4.lo[1]; a2 = c4.lo[2]; a3 = c4.lo[3];
+				a4 = c4.lo[4]; a5 = c4.lo[5]; a6 = c4.lo[6]; a7 = c4.lo[7];
+				h0 = c4.hi[0]; h1 = c4.hi[1]; h2 = c4.hi[2]; h3 = c4.hi[3];
+				h4 = c4.hi[4]; h5 = c4.hi[5]; h6 = c4.hi[6]; h7 = c4.hi[7];
+				src += 64;
+				x += 32;
+				pairs = 2;
+				haveCoeffs = true;
+			}
+#endif
+			if (!haveCoeffs)
+			{
+				if (VMX_IsFlatPair16(src, stride))
+				{
+					uint16_t va, vb;
+					memcpy(&va, src, 2);
+					memcpy(&vb, src + 16, 2);
+					const int ia = va >> 6;
+					const int ib = vb >> 6;
+					if (flat->ok[flatIdx][ia] && flat->ok[flatIdx][ib])
+					{
+						src += 32;
+						dc1 = flat->dc[flatIdx][ia];
+						dc1 += dcround;
+						dc1 >>= dcshift;
+						dc2 = flat->dc[flatIdx][ib];
+						dc2 += dcround;
+						dc2 >>= dcshift;
+
+						EncodeDC(dataDC, (dc1 - dcPred));
+						dcPred = dc1;
+						EncodeDC(dataDC, (dc2 - dcPred));
+						dcPred = dc2;
+						EmitBitsMax(dataDC);
+						numZeros += 128;
+						continue;
+					}
+				}
+				VMX_FDCT_8X8_QUANT_ZIG_256_16_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+				src += 32;
+			}
+			for (int q = 0; q < pairs; q++)
+			{
+				if (q)
+				{
+					a0 = h0; a1 = h1; a2 = h2; a3 = h3;
+					a4 = h4; a5 = h5; a6 = h6; a7 = h7;
+				}
 
 			__m256i b0, b2, b4, b6;
 			b0 = _mm256_packs_epi16(a0, a1);  //128A = two rows of first block 128B = two rows of second block
@@ -3478,6 +3602,7 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 					m = mIndex2;
 					half = TempBlock2;
 				}
+			}
 			}
 		}
 		src += (7 * stride);
