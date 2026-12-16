@@ -2337,6 +2337,12 @@ inline void GetIntFrom2MagSignMinus1V_128(__m128i* input)
 	*input = _mm_subs_epi16(a, b);
 }
 
+//Rest of the IDCT after the de-zigzag. Coefficient rows NR-7 are known to be zero,
+//so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
+//rounding is below the shift), so every NR gives the same result.
+template<int NR>
+static inline __attribute__((always_inline)) void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
 	//load 8x8x16
@@ -2423,6 +2429,18 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	a1 = _mm_blend_epi16(a1, v5, 0x80); //42
 
 
+	__m128i o23 = _mm_or_si128(a2, a3);
+	__m128i o47 = _mm_or_si128(_mm_or_si128(a4, a5), _mm_or_si128(a6, a7));
+	if (_mm_testz_si128(o47, o47)) {
+		if (_mm_testz_si128(o23, o23)) VMX_IDCT128_Tail<2>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+		else VMX_IDCT128_Tail<4>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+	} else VMX_IDCT128_Tail<8>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+}
+
+template<int NR>
+static inline __attribute__((always_inline)) void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+	if (2 >= NR) { a2 = _mm_setzero_si128(); a3 = _mm_setzero_si128(); }
+	if (4 >= NR) { a4 = _mm_setzero_si128(); a5 = _mm_setzero_si128(); a6 = _mm_setzero_si128(); a7 = _mm_setzero_si128(); }
 	//load quant
 	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
 	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
@@ -2498,6 +2516,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row2 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (2 >= NR) row2 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 5 And row 7
 	// ////////////////////////////
@@ -2536,6 +2555,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row4 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (4 >= NR) row4 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -2543,6 +2563,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row6 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (6 >= NR) row6 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 4 And row 2
 	// ////////////////////////////
@@ -2581,6 +2602,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row3 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (3 >= NR) row3 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -2588,6 +2610,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row1 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (1 >= NR) row1 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 6 And row 8
 	// ////////////////////////////
@@ -2626,6 +2649,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row5 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (5 >= NR) row5 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -2633,6 +2657,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row7 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (7 >= NR) row7 = _mm_setzero_si128();
 	r_xmm1 = _mm_loadu_si128((__m128i*) tg_3_16_128);
 	r_xmm2 = row5;
 	r_xmm3 = row3;
@@ -2765,6 +2790,12 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 }
 
 
+//Rest of the IDCT after the de-zigzag. Coefficient rows NR-7 are known to be zero,
+//so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
+//rounding is below the shift), so every NR gives the same result.
+template<int NR>
+static inline __attribute__((always_inline)) void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
 	//load 8x8x16
@@ -2851,6 +2882,18 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	a1 = _mm_blend_epi16(a1, v5, 0x80); //42
 
 
+	__m128i o23 = _mm_or_si128(a2, a3);
+	__m128i o47 = _mm_or_si128(_mm_or_si128(a4, a5), _mm_or_si128(a6, a7));
+	if (_mm_testz_si128(o47, o47)) {
+		if (_mm_testz_si128(o23, o23)) VMX_IDCT128_16_Tail<2>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+		else VMX_IDCT128_16_Tail<4>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+	} else VMX_IDCT128_16_Tail<8>(a0, a1, a2, a3, a4, a5, a6, a7, matrix, dst, stride, addVal);
+}
+
+template<int NR>
+static inline __attribute__((always_inline)) void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+	if (2 >= NR) { a2 = _mm_setzero_si128(); a3 = _mm_setzero_si128(); }
+	if (4 >= NR) { a4 = _mm_setzero_si128(); a5 = _mm_setzero_si128(); a6 = _mm_setzero_si128(); a7 = _mm_setzero_si128(); }
 	//load quant
 	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
 	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
@@ -2926,6 +2969,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row2 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (2 >= NR) row2 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 5 And row 7
 	// ////////////////////////////
@@ -2964,6 +3008,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row4 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (4 >= NR) row4 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -2971,6 +3016,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row6 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (6 >= NR) row6 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 4 And row 2
 	// ////////////////////////////
@@ -3009,6 +3055,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row3 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (3 >= NR) row3 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -3016,6 +3063,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row1 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (1 >= NR) row1 = _mm_setzero_si128();
 	// /////////////////////////////
 	// //////////Row 6 And row 8
 	// ////////////////////////////
@@ -3054,6 +3102,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
 	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
 	__m128i row5 = _mm_packs_epi32(r_xmm0, r_xmm2);
+	if (5 >= NR) row5 = _mm_setzero_si128();
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
 	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
 	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
@@ -3061,6 +3110,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
 	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
 	__m128i row7 = _mm_packs_epi32(r_xmm4, r_xmm6);
+	if (7 >= NR) row7 = _mm_setzero_si128();
 	r_xmm1 = _mm_loadu_si128((__m128i*) tg_3_16_128);
 	r_xmm2 = row5;
 	r_xmm3 = row3;
