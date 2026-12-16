@@ -2690,6 +2690,30 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	const VMX_FlatDCTable16* flat = VMX_GetFlatDCTable16(matrix);
 	const int flatIdx = addVal ? 1 : 0;
 
+	//Same AC bit writer as VMX_EncodePlaneInternal256, kept as (acc, cnt, sp): the low cnt bits of acc are pending (cnt < 8 after every flush).
+	//Each symbol is one shift/or into acc and one branchless 8-byte store, so the serial dependency per symbol is
+	//shl+or on acc and add+and on cnt (the original MSB-first Temp/BitsLeft writer chains ~8 dependent ops per symbol).
+	//The bytes produced are identical; state is converted back to Temp/BitsLeft for the final flush.
+	uint64_t acc = (dataAC.BitsLeft < VMX_BITSSIZE) ? (uint64_t)(dataAC.Temp >> dataAC.BitsLeft) : 0;
+	uint32_t cnt = VMX_BITSSIZE - dataAC.BitsLeft;
+	BYTE* sp = dataAC.StreamPos;
+	//cnt can be > 7 only if the caller left more than a byte pending; flush it so the invariant holds.
+	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7; }
+#define VMX_PUTBITS(code, len) { \
+		acc = (acc << (len)) | (uint64_t)(code); \
+		cnt += (len); \
+		uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); \
+		memcpy(sp, &o, 8); \
+		sp += cnt >> 3; \
+		cnt &= 7; \
+	}
+#define VMX_PUTZERORUN(n) { \
+		if (n) { \
+			uint32_t zb = 32 - __lzcnt(n); \
+			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+		} \
+	}
+
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 32)
@@ -2795,52 +2819,68 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				_mm256_storeu2_m128i((__m128i*) & TempBlock2[56], (__m128i*) & TempBlock[56], a7);
 			}
 
-			pos = TempBlock;
-			end = pos + 64;
-
-			for (int z = 0; z < 2; z++)
 			{
-				if (mIndex1)
+				short* half = TempBlock;
+				uint64_t m = mIndex1;
+				for (int z = 0; z < 2; z++)
 				{
-					nz = _tzcnt_u64(mIndex1);
-					numZeros += nz;
-					EncodeZeros(dataAC);
-					EmitBits32(dataAC);
-					EncodeValue(dataAC, pos[0]);
-					pos++;
-					mIndex1 >>= nz;
-					mIndex1 >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-					EmitBitsMax(dataAC);
-
-					while (1)
+					if (m)
 					{
-						if (mIndex1)
+						//First symbol of the half: the zero run carries over from earlier blocks (any length).
+						uint32_t p = (uint32_t)_tzcnt_u64(m);
+						m = _blsr_u64(m);
+						numZeros += p;
+						VMX_PUTZERORUN(numZeros);
+						short v = half[p];
+						VMX_PUTBITS((uint16_t)v, GolombLengthLut[v]);
+						uint32_t last = p;
+						while (m)
 						{
-							nz = _tzcnt_u64(mIndex1);
-							EncodeZerosSmall(dataAC);
-							EncodeValue(dataAC, pos[0]);
-							pos++;
-							mIndex1 >>= (nz + 1);
-							EmitBitsMax(dataAC);
+							p = (uint32_t)_tzcnt_u64(m);
+							m = _blsr_u64(m);
+							GolombZeroCodeLookup zl = GolombZeroCodeLut[p - last - 1];
+							last = p;
+							v = half[p];
+							uint32_t vl = GolombLengthLut[(uint16_t)v];
+							uint64_t c1 = ((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v;
+							uint32_t l1 = (uint32_t)zl.length + vl;
+							if (m)
+							{
+								//Two symbols per write when they fit: PUTBITS takes up to 57 bits.
+								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+								GolombZeroCodeLookup zl2 = GolombZeroCodeLut[p2 - last - 1];
+								short v2 = half[p2];
+								uint32_t vl2 = GolombLengthLut[(uint16_t)v2];
+								uint32_t l2 = (uint32_t)zl2.length + vl2;
+								if (l1 + l2 <= 56)
+								{
+									m = _blsr_u64(m);
+									last = p2;
+									uint64_t c2 = ((uint64_t)zl2.value << vl2) | (uint64_t)(uint16_t)v2;
+									VMX_PUTBITS((c1 << l2) | c2, l1 + l2);
+									continue;
+								}
+							}
+							VMX_PUTBITS(c1, l1);
 						}
-						else {
-							numZeros = end - pos;
-							break;
-						}
+						numZeros = 63 - last;
 					}
+					else {
+						numZeros += 64;
+					}
+					m = mIndex2;
+					half = TempBlock2;
 				}
-				else {
-					numZeros += end - pos;
-				}
-				mIndex1 = mIndex2;
-				pos = TempBlock2;
-				end = pos + 64;
 			}
 		}
 		src += (7 * stride);
 	}
-	EncodeZeros(dataAC);
-	EmitBits32(dataAC);
+	if (numZeros) VMX_PUTZERORUN(numZeros);
+	dataAC.StreamPos = sp;
+	dataAC.BitsLeft = VMX_BITSSIZE - cnt;
+	dataAC.Temp = cnt ? (buffer_t)(acc << (64 - cnt)) : 0;
+#undef VMX_PUTBITS
+#undef VMX_PUTZERORUN
 	FlushRemainingBits(dataAC);
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
