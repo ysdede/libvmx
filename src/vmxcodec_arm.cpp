@@ -1816,6 +1816,20 @@ void VMX_DecodePlanePreviewInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 	s->DC = dataDC;
 }
 
+void VMX_DecodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s);
+void VMX_DecodePlanePairInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
+{
+	VMX_DecodePlaneInternal(instance, pPlane, sA);
+	VMX_DecodePlaneInternal(instance, pPlane, sB);
+}
+
+void VMX_DecodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s);
+void VMX_DecodePlanePairInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB)
+{
+	VMX_DecodePlaneInternal16(instance, pPlane, sA);
+	VMX_DecodePlaneInternal16(instance, pPlane, sB);
+}
+
 void VMX_DecodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 #if defined(AVX2)
@@ -1862,6 +1876,18 @@ void VMX_EncodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 #else
 	VMX_EncodePlaneInternal128(instance, pPlane, s);
 #endif
+}
+
+int VMX_EncodeSliceFromUYVY(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+	(void)instance; (void)s; (void)src; (void)srcStride; (void)size;
+	return 0;
+}
+
+int VMX_EncodeSliceFromYUY2(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+	(void)instance; (void)s; (void)src; (void)srcStride; (void)size;
+	return 0;
 }
 
 void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -2016,8 +2042,8 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 void VMX_P216ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ydst is null when the Y plane is encoded straight from srcY)
+	if (ydst) for (int y = 0; y < size.height; y++) {
 		memcpy(ydst, srcY, size.width * 2);
 		srcY += srcStrideY;
 		ydst += ystride;
@@ -2136,8 +2162,8 @@ void VMX_PlanarToUYVY(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 
 void VMX_PlanarToP216(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vsrc, int vstride, BYTE* dstY, int dstStrideY, BYTE* dstUV, int dstStrideUV, VMX_SIZE size)
 {
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ysrc is null when the Y plane was decoded straight into dstY)
+	if (ysrc) for (int y = 0; y < size.height; y++) {
 		memcpy(dstY, ysrc, size.width * 2);
 		ysrc += ystride;
 		dstY += dstStrideY;
@@ -2178,8 +2204,8 @@ void VMX_PlanarToP216(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vs
 
 void VMX_NV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ydst is null when the Y plane is encoded straight from srcY)
+	if (ydst) for (int y = 0; y < size.height; y++) {
 		memcpy(ydst, srcY, size.width);
 		srcY += srcStrideY;
 		ydst += ystride;
@@ -2230,8 +2256,8 @@ void VMX_YV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcU, int srcStrideU, BY
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
 
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ydst is null when the Y plane is encoded straight from srcY)
+	if (ydst) for (int y = 0; y < size.height; y++) {
 		memcpy(pY, srcY, size.width);
 		srcY += srcStrideY;
 		pY += ystride;
@@ -3745,6 +3771,16 @@ void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYT
 		aDst += alignedStride;
 	}
 	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, pDst, dstStride, sz, 4);
+}
+
+void VMX_YUV4224ToBGRX(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+	//BGRX has no alpha plane. The BGRA converter reads 16 alpha bytes per 16 pixels and resets
+	//to the row start every line, so one opaque row with stride 0 makes every alpha 255.
+	BYTE* opaque = (BYTE*)malloc((size_t)sz.width + 64);
+	memset(opaque, 0xFF, (size_t)sz.width + 64);
+	VMX_YUV4224ToBGRA(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, opaque, 0, pDst, dstStride, sz, colorTable);
+	free(opaque);
 }
 
 float VMX_CalculatePSNR_128(BYTE* pImage1, BYTE* pImage2, int stride, int bytesPerPixel, VMX_SIZE sz)

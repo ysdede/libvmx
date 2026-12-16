@@ -24,6 +24,7 @@
 */
 #include "pch.h"
 #include "vmxcodec.h"
+#include <vector>
 #include "thread_tasks.h"
 #include <thread>
 #include <atomic>
@@ -550,6 +551,97 @@ inline void VMX_ConfigureInterlaced(VMX_INSTANCE* instance, int interlaced) {
 	}
 }
 
+//Copies of the compressed slice streams in VMX_SaveTo/VMX_LoadFrom. A high-bitrate 4K frame is several MB, which
+//one thread copies in close to a millisecond; with more than one thread and enough bytes the copies are handed out
+//to the instance's threads (the calling thread takes part). Every copy goes to its own disjoint range, so the bytes
+//written are the same as the serial loop. Below about 1 MB waking the threads costs more than it saves, hence the
+//2 MB threshold; smaller frames keep the original loop.
+#if defined(_MSC_VER)
+#define VMX_NOINLINE __declspec(noinline)
+#else
+#define VMX_NOINLINE __attribute__((noinline))
+#endif
+struct VMX_COPY_JOB { BYTE* dst; const BYTE* src; uint32_t len; };
+static const size_t VMX_PARALLEL_COPY_MIN = 2 * 1024 * 1024;
+static void VMX_CopyJobs(VMX_INSTANCE* instance, const VMX_COPY_JOB* jobs, int count, size_t totalBytes)
+{
+	int numThreads = instance->Threads;
+	if (numThreads <= 1 || totalBytes < VMX_PARALLEL_COPY_MIN)
+	{
+		for (int i = 0; i < count; i++) memcpy(jobs[i].dst, jobs[i].src, jobs[i].len);
+		return;
+	}
+	std::atomic<int> next(0);
+	auto worker = [jobs, count, &next] {
+		int i;
+		while ((i = next.fetch_add(4, std::memory_order_relaxed)) < count)
+		{
+			int e = (i + 4 < count) ? i + 4 : count;
+			for (; i < e; i++) memcpy(jobs[i].dst, jobs[i].src, jobs[i].len);
+		}
+	};
+	for (int i = 1; i < numThreads; i++) instance->Tasks->tasks[i]->Push(worker);
+	worker();
+	for (int i = 1; i < numThreads; i++) instance->Tasks->tasks[i]->Join();
+}
+
+//Large-frame path of VMX_LoadFrom: parse and check every length first, then copy the streams on the instance's
+//threads. On an error the slices that passed are still copied before returning, as the slice-by-slice loop did.
+static VMX_NOINLINE VMX_ERR VMX_LoadStreamsParallel(VMX_INSTANCE* instance, BYTE* b, BYTE* maxB)
+{
+	uint32_t len = 0;
+	std::vector<VMX_COPY_JOB> jobs;
+	jobs.reserve((size_t)instance->SliceCount * 2);
+	size_t totalBytes = 0;
+	VMX_ERR err = VMX_ERR_OK;
+	auto finish = [&]() {
+		VMX_CopyJobs(instance, jobs.data(), (int)jobs.size(), totalBytes);
+		for (size_t j = 0; j < jobs.size(); j++)
+		{
+			int i = (int)(j % instance->SliceCount);
+			VMX_SLICE_DATA d = (j < (size_t)instance->SliceCount) ? instance->Slices[i]->DC : instance->Slices[i]->AC;
+			VMX_GuardLoadedStream(d, jobs[j].len);
+		}
+	};
+#define CHECKBUFF_LOAD(checkNumBytes) \
+{ \
+	if ((size_t)(maxB - b) < (size_t)(checkNumBytes)) { err = VMX_ERR_BUFFER_OVERFLOW; break; } \
+}
+	for (int i = 0; i < instance->SliceCount; i++)
+	{
+		VMX_SLICE_DATA d = instance->Slices[i]->DC;
+		CHECKBUFF_LOAD(4);
+		memcpy(&len, b, sizeof(uint32_t));
+		b += 4;
+		CHECKBUFF_LOAD(len);
+		if (len > d.MaxStreamLength) { err = VMX_ERR_BUFFER_OVERFLOW; break; }
+		jobs.push_back({ d.Stream, b, len });
+		totalBytes += len;
+		b += len;
+		instance->Slices[i]->DC.StreamLength = len;
+	}
+	//We may be loading a preview only image which only has DC
+	if (err == VMX_ERR_OK && b < maxB)
+	{
+		for (int i = 0; i < instance->SliceCount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->AC;
+			CHECKBUFF_LOAD(4);
+			memcpy(&len, b, sizeof(uint32_t));
+			b += 4;
+			CHECKBUFF_LOAD(len);
+			if (len > d.MaxStreamLength) { err = VMX_ERR_BUFFER_OVERFLOW; break; }
+			jobs.push_back({ d.Stream, b, len });
+			totalBytes += len;
+			b += len;
+			instance->Slices[i]->AC.StreamLength = len;
+		}
+	}
+#undef CHECKBUFF_LOAD
+	finish();
+	return err;
+}
+
 VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 {
 	if (!instance) return VMX_ERR_INVALID_INSTANCE;
@@ -582,25 +674,16 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 			VMX_SetQualityInternal(instance, b[offset + 1]);
 			b += (3 + offset);
 			uint32_t len = 0;
-			for (int i = 0; i < instance->SliceCount; i++)
+			if (instance->Threads > 1 && (size_t)dataLen >= VMX_PARALLEL_COPY_MIN)
 			{
-				VMX_SLICE_DATA d = instance->Slices[i]->DC;
-				CHECKBUFF(4);
-				memcpy(&len, b, sizeof(uint32_t));
-				b += 4;
-				CHECKBUFF(len);
-				if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
-				memcpy(d.Stream, b, len);
-				b += len;
-				VMX_GuardLoadedStream(d, len);
-				instance->Slices[i]->DC.StreamLength = len;
+				VMX_ERR err = VMX_LoadStreamsParallel(instance, b, maxB);
+				if (err != VMX_ERR_OK) return err;
 			}
-			//We may be loading a preview only image which only has DC
-			if (b < maxB)
+			else
 			{
 				for (int i = 0; i < instance->SliceCount; i++)
 				{
-					VMX_SLICE_DATA d = instance->Slices[i]->AC;
+					VMX_SLICE_DATA d = instance->Slices[i]->DC;
 					CHECKBUFF(4);
 					memcpy(&len, b, sizeof(uint32_t));
 					b += 4;
@@ -609,7 +692,24 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 					memcpy(d.Stream, b, len);
 					b += len;
 					VMX_GuardLoadedStream(d, len);
-					instance->Slices[i]->AC.StreamLength = len;
+					instance->Slices[i]->DC.StreamLength = len;
+				}
+				//We may be loading a preview only image which only has DC
+				if (b < maxB)
+				{
+					for (int i = 0; i < instance->SliceCount; i++)
+					{
+						VMX_SLICE_DATA d = instance->Slices[i]->AC;
+						CHECKBUFF(4);
+						memcpy(&len, b, sizeof(uint32_t));
+						b += 4;
+						CHECKBUFF(len);
+						if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
+						memcpy(d.Stream, b, len);
+						b += len;
+						VMX_GuardLoadedStream(d, len);
+						instance->Slices[i]->AC.StreamLength = len;
+					}
 				}
 			}
 			//instance->Format = (VMX_FORMAT)format;
@@ -644,6 +744,32 @@ VMX_API void VMX_DecodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 }
 }
 
+//Decodes planes y,u,v(,a) of slices [startIndex, startIndex+count). Pairs of slices are decoded together
+//(see VMX_DecodePlanePairInternal) so the serial entropy chains of two independent bitstreams overlap.
+//Within one slice the planes stay in y,u,v,a order because they share one continuous AC/DC stream.
+static void VMX_DecodeSlicePlanes(VMX_INSTANCE* instance, int startIndex, int count, VMX_PLANE* y, VMX_PLANE* u, VMX_PLANE* v, VMX_PLANE* a)
+{
+	int i = startIndex;
+	int end = startIndex + count;
+	for (; i + 1 < end; i += 2)
+	{
+		VMX_SLICE_SET* sA = instance->Slices[i];
+		VMX_SLICE_SET* sB = instance->Slices[i + 1];
+		VMX_DecodePlanePairInternal(instance, y, sA, sB);
+		VMX_DecodePlanePairInternal(instance, u, sA, sB);
+		VMX_DecodePlanePairInternal(instance, v, sA, sB);
+		if (a) VMX_DecodePlanePairInternal(instance, a, sA, sB);
+	}
+	for (; i < end; i++)
+	{
+		VMX_SLICE_SET* s = instance->Slices[i];
+		VMX_DecodePlane(instance, y, s);
+		VMX_DecodePlane(instance, u, s);
+		VMX_DecodePlane(instance, v, s);
+		if (a) VMX_DecodePlane(instance, a, s);
+	}
+}
+
 void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 {
 	VMX_PLANE y = instance->Planes[0];
@@ -662,47 +788,113 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		{
 		case VMX_IMAGE_P216:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane16(instance, &y, s);
-				VMX_DecodePlane16(instance, &u, s);
-				VMX_DecodePlane16(instance, &v, s);
-				VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2,
-					instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					s->PixelSize);
+				//When the P216 Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane row size),
+				//full slices decode Y straight into the image, which saves copying the Y plane afterwards.
+				//The last, partial slice still goes through the plane buffer so nothing is written past the image.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				int i = startIndex;
+				int end = startIndex + count;
+				for (; i + 1 < end; i += 2)
+				{
+					VMX_SLICE_SET* sA = instance->Slices[i];
+					VMX_SLICE_SET* sB = instance->Slices[i + 1];
+					const bool d = directY && sA->PixelSize.height == VMX_SLICE_HEIGHT && sB->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_DecodePlanePairInternal16(instance, d ? &yd : &y, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
+					for (int j = i; j < i + 2; j++)
+					{
+						VMX_SLICE_SET* s = instance->Slices[j];
+						VMX_PlanarToP216(d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+							u.Data + s->Offset16[1], u.Stride * 2,
+							v.Data + s->Offset16[2], v.Stride * 2,
+							instance->ImageData + (j * sliceStride), instance->ImageStride,
+							instance->ImageDataU + (j * sliceStrideU), instance->ImageStrideU,
+							s->PixelSize);
+					}
+				}
+				for (; i < end; i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_DecodePlane16(instance, d ? &yd : &y, s);
+					VMX_DecodePlane16(instance, &u, s);
+					VMX_DecodePlane16(instance, &v, s);
+					VMX_PlanarToP216(d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2,
+						instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						s->PixelSize);
+				}
 			}
 			break;
 		case VMX_IMAGE_PA16:
 			sliceStrideU = instance->ImageStrideU * VMX_SLICE_HEIGHT;
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane16(instance, &y, s);
-				VMX_DecodePlane16(instance, &u, s);
-				VMX_DecodePlane16(instance, &v, s);
-				VMX_DecodePlane16(instance, &a, s);
-				VMX_PlanarToP216(y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2,
-					instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					s->PixelSize);
-				VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
-					instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+				//Y and A straight into the image for full slices, as for P216.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				VMX_PLANE ad = a;
+				ad.Data = instance->ImageDataA;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				const bool directA = instance->ImageStrideA == a.Stride * 2;
+				int i = startIndex;
+				int end = startIndex + count;
+				for (; i + 1 < end; i += 2)
+				{
+					VMX_SLICE_SET* sA = instance->Slices[i];
+					VMX_SLICE_SET* sB = instance->Slices[i + 1];
+					const bool full = sA->PixelSize.height == VMX_SLICE_HEIGHT && sB->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
+					VMX_DecodePlanePairInternal16(instance, dy ? &yd : &y, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &u, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, &v, sA, sB);
+					VMX_DecodePlanePairInternal16(instance, da ? &ad : &a, sA, sB);
+					for (int j = i; j < i + 2; j++)
+					{
+						VMX_SLICE_SET* s = instance->Slices[j];
+						VMX_PlanarToP216(dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+							u.Data + s->Offset16[1], u.Stride * 2,
+							v.Data + s->Offset16[2], v.Stride * 2,
+							instance->ImageData + (j * sliceStride), instance->ImageStride,
+							instance->ImageDataU + (j * sliceStrideU), instance->ImageStrideU,
+							s->PixelSize);
+						if (!da) VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+							instance->ImageDataA + (j * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+					}
+				}
+				for (; i < end; i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool full = s->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
+					VMX_DecodePlane16(instance, dy ? &yd : &y, s);
+					VMX_DecodePlane16(instance, &u, s);
+					VMX_DecodePlane16(instance, &v, s);
+					VMX_DecodePlane16(instance, da ? &ad : &a, s);
+					VMX_PlanarToP216(dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2,
+						instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						s->PixelSize);
+					if (!da) VMX_PlanarToA16(a.Data + s->Offset16[3], a.Stride * 2,
+						instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA, s->PixelSize);
+				}
 			}
 			break;
 		case VMX_IMAGE_UYVY:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -711,13 +903,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			break;
 		case VMX_IMAGE_UYVA:
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -727,12 +916,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_YUY2:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToYUY2(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -742,13 +929,10 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRA:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -759,16 +943,13 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRX:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
+				VMX_YUV4224ToBGRX(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
-					a.Data + s->Offset[3], a.Stride,
 					instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize, colorTable);
 			}
 			break;
@@ -852,13 +1033,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_UYVY:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -870,6 +1049,7 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			sourceStrideA = instance->ImageStrideA << 1;
 			sliceStrideA = sourceStrideA * VMX_SLICE_HEIGHT;
 			interlacedOffsetA = -(instance->ImageStrideA * (instance->AlignedHeight - 1));
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
@@ -877,10 +1057,6 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					offset = interlacedOffset; 
 					offsetA = interlacedOffsetA;
 				}
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_PlanarToUYVY(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -890,13 +1066,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_YUY2:
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
 				VMX_PlanarToYUY2(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -906,14 +1080,11 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRA:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, &a);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_DecodePlane(instance, &a, s);
 				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
@@ -924,17 +1095,14 @@ void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		case VMX_IMAGE_BGRX:
 			colorTable = YUV_RGB_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = YUV_RGB_601;
+			VMX_DecodeSlicePlanes(instance, startIndex, count, &y, &u, &v, nullptr);
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
-				VMX_DecodePlane(instance, &y, s);
-				VMX_DecodePlane(instance, &u, s);
-				VMX_DecodePlane(instance, &v, s);
-				VMX_YUV4224ToBGRA(y.Data + s->Offset[0], y.Stride,
+				VMX_YUV4224ToBGRX(y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
-					a.Data + s->Offset[3], a.Stride,
 					instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced, colorTable);
 			}
 			break;
@@ -950,13 +1118,39 @@ void VMX_DecodePlanesPreview(VMX_INSTANCE* instance, bool alpha)
 	VMX_PLANE u = instance->Planes[1];
 	VMX_PLANE v = instance->Planes[2];
 	VMX_PLANE a = instance->Planes[3];
-	for (int i = 0; i < instance->SliceCount; i++)
-	{
+	auto decodeSlice = [&](int i) {
 		VMX_SLICE_SET* s = instance->Slices[i];
 		VMX_DecodePlanePreview(instance, &y, s);
 		VMX_DecodePlanePreview(instance, &u, s);
 		VMX_DecodePlanePreview(instance, &v, s);
 		if (alpha) VMX_DecodePlanePreview(instance, &a, s);
+	};
+	int numThreads = instance->Threads;
+	int totalSlices = instance->SliceCount;
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i++) decodeSlice(i);
+		return;
+	}
+	// Each slice writes only its own preview block rows (Offset >> 3), so
+	// slices are independent just like in VMX_DecodeSlices.
+	std::atomic<int> nextSlice(0);
+	auto worker = [instance, totalSlices, &nextSlice, &decodeSlice] {
+		int i;
+		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+		{
+			decodeSlice(i);
+		}
+	};
+	for (int i = 1; i < workers; i++)
+	{
+		instance->Tasks->tasks[i]->Push(worker);
+	}
+	worker();
+	for (int i = 1; i < workers; i++)
+	{
+		instance->Tasks->tasks[i]->Join();
 	}
 }
 
@@ -968,20 +1162,31 @@ inline void VMX_DecodePlanes(VMX_INSTANCE* instance)
 	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
+	{
+		//Two slices per call also at T=1: the pair decoder overlaps the two serial AC entropy chains.
+		for (int i = 0; i < totalSlices; i += 2)
+		{
+			VMX_DecodeSlices(instance, i, (i + 1 < totalSlices) ? 2 : 1);
+		}
+		return;
+	}
 	std::atomic<int> nextSlice(0);
 	auto worker = [instance, totalSlices, &nextSlice] {
 		int i;
-		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+		//Two slices per grab: the 8-bit paths decode them as an interleaved pair.
+		while ((i = nextSlice.fetch_add(2, std::memory_order_relaxed)) < totalSlices)
 		{
-			VMX_DecodeSlices(instance, i, 1);
+			VMX_DecodeSlices(instance, i, (totalSlices - i) < 2 ? 1 : 2);
 		}
 	};
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Push(worker);
 	}
 	worker();
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
@@ -1164,20 +1369,18 @@ VMX_API VMX_ERR VMX_DecodePreviewBGRX(VMX_INSTANCE* instance, BYTE* dst, int str
 
 	VMX_ResetStream(instance);
 	VMX_DecodePlanesPreview(instance, false);
-	int planeLen = instance->Planes[0].Stride * previewSize.height;
-	memset(instance->Planes[3].Data, 255, planeLen);
 
 	if (instance->Format == VMX_FORMAT_INTERLACED)
 	{
 		previewSize = instance->PreviewSizeInterlaced;
 		VMX_SIZE sz = { previewSize.width, previewSize.height >> 1 };
-		VMX_YUV4224ToBGRA(instance->Planes[0].Data, instance->Planes[0].Stride, instance->Planes[1].Data, instance->Planes[1].Stride, instance->Planes[2].Data, instance->Planes[2].Stride, instance->Planes[3].Data, instance->Planes[3].Stride, dst, stride << 1, sz, colorTable);
+		VMX_YUV4224ToBGRX(instance->Planes[0].Data, instance->Planes[0].Stride, instance->Planes[1].Data, instance->Planes[1].Stride, instance->Planes[2].Data, instance->Planes[2].Stride, dst, stride << 1, sz, colorTable);
 		dst += stride;
-		VMX_YUV4224ToBGRA(instance->Planes[0].DataLowerPreview, instance->Planes[0].Stride, instance->Planes[1].DataLowerPreview, instance->Planes[1].Stride, instance->Planes[2].DataLowerPreview, instance->Planes[2].Stride, instance->Planes[3].DataLowerPreview, instance->Planes[3].Stride, dst, stride << 1, sz, colorTable);
+		VMX_YUV4224ToBGRX(instance->Planes[0].DataLowerPreview, instance->Planes[0].Stride, instance->Planes[1].DataLowerPreview, instance->Planes[1].Stride, instance->Planes[2].DataLowerPreview, instance->Planes[2].Stride, dst, stride << 1, sz, colorTable);
 	}
 	else
 	{
-		VMX_YUV4224ToBGRA(instance->Planes[0].Data, instance->Planes[0].Stride, instance->Planes[1].Data, instance->Planes[1].Stride, instance->Planes[2].Data, instance->Planes[2].Stride, instance->Planes[3].Data, instance->Planes[3].Stride, dst, stride, previewSize, colorTable);
+		VMX_YUV4224ToBGRX(instance->Planes[0].Data, instance->Planes[0].Stride, instance->Planes[1].Data, instance->Planes[1].Stride, instance->Planes[2].Data, instance->Planes[2].Stride, dst, stride, previewSize, colorTable);
 	}
 	return VMX_ERR_OK;
 }
@@ -1202,8 +1405,6 @@ VMX_API VMX_ERR VMX_DecodeBGRX(VMX_INSTANCE* instance, BYTE* dst, int stride)
 	instance->ImageData = dst;
 	instance->ImageStride = stride;
 	instance->ImageFormat = VMX_IMAGE_BGRX;
-	int planeLen = instance->Planes[0].Stride * instance->Planes[0].Size.height;
-	memset(instance->Planes[3].Data, 255, planeLen);
 	VMX_DecodePlanes(instance);
 	return VMX_ERR_OK;
 }
@@ -1281,6 +1482,32 @@ VMX_API void VMX_SetThreads(VMX_INSTANCE* instance, int numThreads)
 		}
 	}
 }
+//Large-frame path of VMX_SaveTo: lay out the slices and write their lengths first, then copy the streams on the
+//instance's threads. On an overflow the slices that fitted are still copied, as before; returns nullptr then.
+static VMX_NOINLINE BYTE* VMX_SaveStreamsParallel(VMX_INSTANCE* instance, BYTE* b, BYTE* maxB, int slicecount)
+{
+	uint32_t len = 0;
+	std::vector<VMX_COPY_JOB> jobs;
+	jobs.reserve((size_t)slicecount * 2);
+	size_t totalBytes = 0;
+	bool overflow = false;
+	for (int pass = 0; pass < 2 && !overflow; pass++)
+	{
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = pass ? instance->Slices[i]->AC : instance->Slices[i]->DC;
+			len = d.StreamPos - d.Stream;
+			if ((size_t)(maxB - b) < (size_t)len + 4) { overflow = true; break; }
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			jobs.push_back({ b, d.Stream, len });
+			totalBytes += len;
+			b += len;
+		}
+	}
+	VMX_CopyJobs(instance, jobs.data(), (int)jobs.size(), totalBytes);
+	return overflow ? nullptr : b;
+}
 VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 {
 	// the contract is "0 = failure, >0 = bytes written". The old
@@ -1320,25 +1547,42 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 		b += 3;
 	}
 	uint32_t len = 0;
-	for (int i = 0; i < slicecount; i++)
+	size_t streamBytes = 0;
+	if (instance->Threads > 1)
 	{
-		VMX_SLICE_DATA d = instance->Slices[i]->DC;
-		len = d.StreamPos - d.Stream;
-		CHECKBUFF_SAVE(len + 4);
-		memcpy(b, &len, sizeof(uint32_t));
-		b += 4;
-		memcpy(b, d.Stream, len);
-		b += len;
+		for (int i = 0; i < slicecount; i++)
+		{
+			streamBytes += (size_t)(instance->Slices[i]->DC.StreamPos - instance->Slices[i]->DC.Stream);
+			streamBytes += (size_t)(instance->Slices[i]->AC.StreamPos - instance->Slices[i]->AC.Stream);
+		}
 	}
-	for (int i = 0; i < slicecount; i++)
+	if (streamBytes >= VMX_PARALLEL_COPY_MIN)
 	{
-		VMX_SLICE_DATA d = instance->Slices[i]->AC;
-		len = d.StreamPos - d.Stream;
-		CHECKBUFF_SAVE(len + 4);
-		memcpy(b, &len, sizeof(uint32_t));
-		b += 4;
-		memcpy(b, d.Stream, len);
-		b += len;
+		b = VMX_SaveStreamsParallel(instance, b, maxB, slicecount);
+		if (!b) return 0;
+	}
+	else
+	{
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->DC;
+			len = d.StreamPos - d.Stream;
+			CHECKBUFF_SAVE(len + 4);
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			memcpy(b, d.Stream, len);
+			b += len;
+		}
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->AC;
+			len = d.StreamPos - d.Stream;
+			CHECKBUFF_SAVE(len + 4);
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			memcpy(b, d.Stream, len);
+			b += len;
+		}
 	}
 	len = b - dst;
 	VMX_AdjustBitrate(instance, len);
@@ -1374,42 +1618,63 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 		{
 		case VMX_IMAGE_P216:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
-				VMX_EncodePlane16(instance, &y, s);
-				VMX_EncodePlane16(instance, &u, s);
-				VMX_EncodePlane16(instance, &v, s);
+				//When the P216 Y rows are laid out exactly like the internal Y plane, full slices encode Y straight
+				//from the image (the encoder only reads it), which saves copying the Y plane first.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						d ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
+					VMX_EncodePlane16(instance, d ? &yd : &y, s);
+					VMX_EncodePlane16(instance, &u, s);
+					VMX_EncodePlane16(instance, &v, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_PA16:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
 			sliceStrideA = instance->ImageStrideA * VMX_SLICE_HEIGHT;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
+				//Y and A straight from the image for full slices, as for P216.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				VMX_PLANE ad = a;
+				ad.Data = instance->ImageDataA;
+				const bool directY = instance->ImageStride == y.Stride * 2;
+				const bool directA = instance->ImageStrideA == a.Stride * 2;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool full = s->PixelSize.height == VMX_SLICE_HEIGHT;
+					const bool dy = directY && full;
+					const bool da = directA && full;
 				VMX_P216ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					y.Data + s->Offset16[0], y.Stride * 2,
-					u.Data + s->Offset16[1], u.Stride * 2,
-					v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
-				VMX_A16ToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
-					a.Data + s->Offset16[3], a.Stride * 2, s->PixelSize);
-				VMX_EncodePlane16(instance, &y, s);
-				VMX_EncodePlane16(instance, &u, s);
-				VMX_EncodePlane16(instance, &v, s);
-				VMX_EncodePlane16(instance, &a, s);
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						dy ? nullptr : y.Data + s->Offset16[0], y.Stride * 2,
+						u.Data + s->Offset16[1], u.Stride * 2,
+						v.Data + s->Offset16[2], v.Stride * 2, s->PixelSize);
+					if (!da) VMX_A16ToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
+						a.Data + s->Offset16[3], a.Stride * 2, s->PixelSize);
+					VMX_EncodePlane16(instance, dy ? &yd : &y, s);
+					VMX_EncodePlane16(instance, &u, s);
+					VMX_EncodePlane16(instance, &v, s);
+					VMX_EncodePlane16(instance, da ? &ad : &a, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_UYVY:
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
+				if (VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize)) continue;
 				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1424,15 +1689,18 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSize);
 				VMX_AToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
 					a.Data + s->Offset[3], a.Stride, s->PixelSize);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				if (!VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize))
+				{
+					VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSize);
+					VMX_EncodePlane(instance, &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 				VMX_EncodePlane(instance, &a, s);
 			}
 			break;
@@ -1440,6 +1708,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
+				if (VMX_EncodeSliceFromYUY2(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize)) continue;
 				VMX_YUY2ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1451,34 +1720,50 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			break;
 		case VMX_IMAGE_NV12:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_NV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSize);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				//When the Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane stride), full
+				//slices encode Y straight from the image (the encoder only reads it), which saves copying it first.
+				//The last, partial slice still goes through the plane buffer.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_NV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						d ? nullptr : y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSize);
+					VMX_EncodePlane(instance, d ? &yd : &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_YV12:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
 			sliceStrideV = (instance->ImageStrideV * VMX_SLICE_HEIGHT) >> 1;
-			for (int i = startIndex; i < (startIndex + count); i++)
 			{
-				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_YV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-					instance->ImageDataV + (i * sliceStrideV), instance->ImageStrideV,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSize);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				//Y straight from the image for full slices, as for NV12.
+				VMX_PLANE yd = y;
+				yd.Data = instance->ImageData;
+				const bool directY = instance->ImageStride == y.Stride;
+				for (int i = startIndex; i < (startIndex + count); i++)
+				{
+					VMX_SLICE_SET* s = instance->Slices[i];
+					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
+					VMX_YV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
+						instance->ImageDataV + (i * sliceStrideV), instance->ImageStrideV,
+						d ? nullptr : y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSize);
+					VMX_EncodePlane(instance, d ? &yd : &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 			}
 			break;
 		case VMX_IMAGE_YUVPLANAR422:
@@ -1518,7 +1803,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
-					a.Data + s->Offset[3], a.Stride,
+					nullptr, 0,
 					s->PixelSize, colorTable);
 				VMX_EncodePlane(instance, &y, s);
 				VMX_EncodePlane(instance, &u, s);
@@ -1604,6 +1889,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
+				if (VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced)) continue;
 				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1625,15 +1911,18 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					offset = interlacedOffset;
 					offsetA = interlacedOffsetA;
 				}
-				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSizeInterlaced);
 				VMX_AToPlanar(instance->ImageDataA + (i * sliceStrideA) + offsetA, sourceStrideA,
 					a.Data + s->Offset[3], a.Stride, s->PixelSizeInterlaced);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				if (!VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced))
+				{
+					VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
+						y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSizeInterlaced);
+					VMX_EncodePlane(instance, &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 				VMX_EncodePlane(instance, &a, s);
 			}
 			break;
@@ -1642,6 +1931,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
+				if (VMX_EncodeSliceFromYUY2(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced)) continue;
 				VMX_YUY2ToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1726,7 +2016,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
 					v.Data + s->Offset[2], v.Stride,
-					a.Data + s->Offset[3], a.Stride,
+					nullptr, 0,
 					s->PixelSizeInterlaced, colorTable);
 				VMX_EncodePlane(instance, &y, s);
 				VMX_EncodePlane(instance, &u, s);
@@ -1747,6 +2037,12 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 	//Each slice writes only its own streams/plane rows, so the output is identical.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
+	int workers = numThreads < totalSlices ? numThreads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i++) VMX_EncodeSlices(instance, i, 1);
+		return;
+	}
 	std::atomic<int> nextSlice(0);
 	auto worker = [instance, totalSlices, &nextSlice] {
 		int i;
@@ -1755,12 +2051,12 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 			VMX_EncodeSlices(instance, i, 1);
 		}
 	};
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Push(worker);
 	}
 	worker();
-	for (int i = 1; i < numThreads; i++)
+	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();
 	}
