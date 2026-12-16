@@ -2600,8 +2600,27 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 							GolombZeroCodeLookup zl = GolombZeroCodeLut[p - last - 1];
 							last = p;
 							v = half[p];
-							uint32_t vl = GolombLengthLut[v];
-							VMX_PUTBITS(((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v, zl.length + vl);
+							uint32_t vl = GolombLengthLut[(uint16_t)v];
+							uint64_t c1 = ((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v;
+							uint32_t l1 = (uint32_t)zl.length + vl;
+							if (m)
+							{
+								//Two symbols per write when they fit: PUTBITS takes up to 57 bits.
+								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+								GolombZeroCodeLookup zl2 = GolombZeroCodeLut[p2 - last - 1];
+								short v2 = half[p2];
+								uint32_t vl2 = GolombLengthLut[(uint16_t)v2];
+								uint32_t l2 = (uint32_t)zl2.length + vl2;
+								if (l1 + l2 <= 56)
+								{
+									m = _blsr_u64(m);
+									last = p2;
+									uint64_t c2 = ((uint64_t)zl2.value << vl2) | (uint64_t)(uint16_t)v2;
+									VMX_PUTBITS((c1 << l2) | c2, l1 + l2);
+									continue;
+								}
+							}
+							VMX_PUTBITS(c1, l1);
 						}
 						numZeros = 63 - last;
 					}
