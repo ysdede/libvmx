@@ -1,0 +1,753 @@
+/*
+ * MIT License — Standalone / External-device Vulkan Compute hybrid backend for libvmx.
+ */
+#include "vmx_vulkan.h"
+#include "shaders/vmx_vulkan_shaders.inl"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+struct alignas(16) EncodeParamsUBO {
+	uint32_t Width;
+	uint32_t Height;
+	uint32_t AlignedHeight;
+	uint32_t StridePixels;
+
+	uint32_t SliceCount;
+	uint32_t ColorSpace;
+	uint32_t DcShift;
+	uint32_t HasAlpha;
+
+	uint32_t PlaneBlockCols[4];
+	uint32_t PlaneHdrBase[4];
+	uint32_t PlaneAcBase[4];
+	uint32_t PlaneSliceAcStride[4];
+
+	uint32_t Corr[64];
+	uint32_t Recip[64];
+	uint32_t Scale[64];
+};
+
+struct alignas(16) DecodeParamsUBO {
+	uint32_t Width;
+	uint32_t Height;
+	uint32_t AlignedHeight;
+	uint32_t StridePixels;
+
+	uint32_t ColorSpace;
+	uint32_t HasAlpha;
+	uint32_t Reserved0;
+	uint32_t Reserved1;
+
+	uint32_t PlaneBlockCols[4];
+	uint32_t PlaneHdrBase[4];
+	uint32_t PlaneAcBase[4];
+
+	uint32_t Dequant[64];
+};
+
+struct GpuBuf {
+	VkBuffer buf = VK_NULL_HANDLE;
+	VkDeviceMemory mem = VK_NULL_HANDLE;
+	VkDeviceSize size = 0;
+	void* mapped = nullptr;
+};
+
+static uint32_t FindMemoryType(VkPhysicalDevice phys, uint32_t typeBits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer = 0)
+{
+	VkPhysicalDeviceMemoryProperties mp{};
+	vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+	if (prefer)
+	{
+		for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+		{
+			if ((typeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & (want | prefer)) == (want | prefer))
+				return i;
+		}
+	}
+	for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+	{
+		if ((typeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+			return i;
+	}
+	return UINT32_MAX;
+}
+
+static bool AllocBuf(VkPhysicalDevice phys, VkDevice dev, VkDeviceSize size, VkBufferUsageFlags usage,
+                     VkMemoryPropertyFlags want, VkMemoryPropertyFlags prefer, bool mapIt, GpuBuf& out)
+{
+	VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+	bci.size = size;
+	bci.usage = usage;
+	bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	if (vkCreateBuffer(dev, &bci, nullptr, &out.buf) != VK_SUCCESS) return false;
+
+	VkMemoryRequirements mr{};
+	vkGetBufferMemoryRequirements(dev, out.buf, &mr);
+	uint32_t mt = FindMemoryType(phys, mr.memoryTypeBits, want, prefer);
+	if (mt == UINT32_MAX) { vkDestroyBuffer(dev, out.buf, nullptr); out.buf = VK_NULL_HANDLE; return false; }
+
+	VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+	mai.allocationSize = mr.size;
+	mai.memoryTypeIndex = mt;
+	if (vkAllocateMemory(dev, &mai, nullptr, &out.mem) != VK_SUCCESS)
+	{
+		vkDestroyBuffer(dev, out.buf, nullptr);
+		out.buf = VK_NULL_HANDLE;
+		return false;
+	}
+	if (vkBindBufferMemory(dev, out.buf, out.mem, 0) != VK_SUCCESS)
+	{
+		vkFreeMemory(dev, out.mem, nullptr);
+		vkDestroyBuffer(dev, out.buf, nullptr);
+		out = {};
+		return false;
+	}
+	out.size = size;
+	if (mapIt)
+	{
+		if (vkMapMemory(dev, out.mem, 0, size, 0, &out.mapped) != VK_SUCCESS)
+		{
+			vkFreeMemory(dev, out.mem, nullptr);
+			vkDestroyBuffer(dev, out.buf, nullptr);
+			out = {};
+			return false;
+		}
+	}
+	return true;
+}
+
+static void FreeBuf(VkDevice dev, GpuBuf& b)
+{
+	if (b.mapped && b.mem) { vkUnmapMemory(dev, b.mem); b.mapped = nullptr; }
+	if (b.buf) { vkDestroyBuffer(dev, b.buf, nullptr); b.buf = VK_NULL_HANDLE; }
+	if (b.mem) { vkFreeMemory(dev, b.mem, nullptr); b.mem = VK_NULL_HANDLE; }
+	b.size = 0;
+}
+
+static double NowMs()
+{
+	using clk = std::chrono::steady_clock;
+	return std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
+}
+
+} // namespace
+
+struct VMX_VulkanContext {
+	bool ownsDevice = false;
+	VkInstance instance = VK_NULL_HANDLE;
+	VkPhysicalDevice physDev = VK_NULL_HANDLE;
+	VkDevice device = VK_NULL_HANDLE;
+	VkQueue queue = VK_NULL_HANDLE;
+	uint32_t queueFamily = 0;
+	char deviceName[256] = {};
+
+	VkCommandPool cmdPool = VK_NULL_HANDLE;
+	VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
+	VkFence fence = VK_NULL_HANDLE;
+
+	VkDescriptorSetLayout encDsl = VK_NULL_HANDLE;
+	VkPipelineLayout encPipeLayout = VK_NULL_HANDLE;
+	VkPipeline encPipeline = VK_NULL_HANDLE;
+
+	VkDescriptorSetLayout decDsl = VK_NULL_HANDLE;
+	VkPipelineLayout decPipeLayout = VK_NULL_HANDLE;
+	VkPipeline decPipeline = VK_NULL_HANDLE;
+
+	VkDescriptorPool descPool = VK_NULL_HANDLE;
+	VkDescriptorSet encDescSet = VK_NULL_HANDLE;
+	VkDescriptorSet decDescSet = VK_NULL_HANDLE;
+
+	// Cached buffers for current (width, height, hasAlpha)
+	int prepW = 0, prepH = 0;
+	bool prepAlpha = false;
+	VMX_HYBRID_PLANE layout[4] = {};
+	uint32_t hdrBase[4] = {};
+	uint32_t acBase[4] = {};
+	uint32_t totalHdrBlocks = 0;
+	uint32_t totalAcWords = 0;
+	uint32_t sliceCount = 0;
+
+	// Encode buffers: HOST_VISIBLE | HOST_CACHED for fast CPU readback;
+	// Atomic cursors MUST live in DEVICE_LOCAL VRAM (never PCIe host RAM!).
+	GpuBuf encHdrBuf;
+	GpuBuf encAcBuf;
+	GpuBuf encCursorDevBuf;
+	GpuBuf encCursorHostBuf;
+	GpuBuf encUboBuf;
+
+	// Decode buffers: HOST_VISIBLE | HOST_COHERENT for fast CPU sequential write + GPU direct read
+	GpuBuf decHdrBuf;
+	GpuBuf decAcBuf;
+	GpuBuf decUboBuf;
+};
+
+static bool CreatePipelines(VMX_VulkanContext* ctx)
+{
+	VkCommandPoolCreateInfo cpci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+	cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	cpci.queueFamilyIndex = ctx->queueFamily;
+	if (vkCreateCommandPool(ctx->device, &cpci, nullptr, &ctx->cmdPool) != VK_SUCCESS) return false;
+
+	VkCommandBufferAllocateInfo cbai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+	cbai.commandPool = ctx->cmdPool;
+	cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	cbai.commandBufferCount = 1;
+	if (vkAllocateCommandBuffers(ctx->device, &cbai, &ctx->cmdBuf) != VK_SUCCESS) return false;
+
+	VkFenceCreateInfo fci{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+	if (vkCreateFence(ctx->device, &fci, nullptr, &ctx->fence) != VK_SUCCESS) return false;
+
+	// Encode DSL: 4 SSBO + 1 UBO
+	VkDescriptorSetLayoutBinding encBindings[5] = {};
+	for (uint32_t i = 0; i < 4; i++)
+	{
+		encBindings[i].binding = i;
+		encBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		encBindings[i].descriptorCount = 1;
+		encBindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	}
+	encBindings[4].binding = 4;
+	encBindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	encBindings[4].descriptorCount = 1;
+	encBindings[4].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+	dslci.bindingCount = 5;
+	dslci.pBindings = encBindings;
+	if (vkCreateDescriptorSetLayout(ctx->device, &dslci, nullptr, &ctx->encDsl) != VK_SUCCESS) return false;
+
+	VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+	plci.setLayoutCount = 1;
+	plci.pSetLayouts = &ctx->encDsl;
+	if (vkCreatePipelineLayout(ctx->device, &plci, nullptr, &ctx->encPipeLayout) != VK_SUCCESS) return false;
+
+	VkShaderModuleCreateInfo smci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+	smci.codeSize = sizeof(kVmxEncodeBgraSpv);
+	smci.pCode = kVmxEncodeBgraSpv;
+	VkShaderModule encMod = VK_NULL_HANDLE;
+	if (vkCreateShaderModule(ctx->device, &smci, nullptr, &encMod) != VK_SUCCESS) return false;
+
+	VkComputePipelineCreateInfo cpci2{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+	cpci2.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	cpci2.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+	cpci2.stage.module = encMod;
+	cpci2.stage.pName = "main";
+	cpci2.layout = ctx->encPipeLayout;
+	VkResult r = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci2, nullptr, &ctx->encPipeline);
+	vkDestroyShaderModule(ctx->device, encMod, nullptr);
+	if (r != VK_SUCCESS) return false;
+
+	// Decode DSL: 3 SSBO + 1 UBO
+	VkDescriptorSetLayoutBinding decBindings[4] = {};
+	for (uint32_t i = 0; i < 3; i++)
+	{
+		decBindings[i].binding = i;
+		decBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+		decBindings[i].descriptorCount = 1;
+		decBindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+	}
+	decBindings[3].binding = 3;
+	decBindings[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	decBindings[3].descriptorCount = 1;
+	decBindings[3].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+	dslci.bindingCount = 4;
+	dslci.pBindings = decBindings;
+	if (vkCreateDescriptorSetLayout(ctx->device, &dslci, nullptr, &ctx->decDsl) != VK_SUCCESS) return false;
+
+	plci.pSetLayouts = &ctx->decDsl;
+	if (vkCreatePipelineLayout(ctx->device, &plci, nullptr, &ctx->decPipeLayout) != VK_SUCCESS) return false;
+
+	smci.codeSize = sizeof(kVmxDecodeBgraSpv);
+	smci.pCode = kVmxDecodeBgraSpv;
+	VkShaderModule decMod = VK_NULL_HANDLE;
+	if (vkCreateShaderModule(ctx->device, &smci, nullptr, &decMod) != VK_SUCCESS) return false;
+
+	cpci2.stage.module = decMod;
+	cpci2.layout = ctx->decPipeLayout;
+	r = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci2, nullptr, &ctx->decPipeline);
+	vkDestroyShaderModule(ctx->device, decMod, nullptr);
+	if (r != VK_SUCCESS) return false;
+
+	// Descriptor pool + sets
+	VkDescriptorPoolSize poolSizes[2] = {
+		{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 },
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4 },
+	};
+	VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+	dpci.maxSets = 4;
+	dpci.poolSizeCount = 2;
+	dpci.pPoolSizes = poolSizes;
+	if (vkCreateDescriptorPool(ctx->device, &dpci, nullptr, &ctx->descPool) != VK_SUCCESS) return false;
+
+	VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+	dsai.descriptorPool = ctx->descPool;
+	dsai.descriptorSetCount = 1;
+	dsai.pSetLayouts = &ctx->encDsl;
+	if (vkAllocateDescriptorSets(ctx->device, &dsai, &ctx->encDescSet) != VK_SUCCESS) return false;
+	dsai.pSetLayouts = &ctx->decDsl;
+	if (vkAllocateDescriptorSets(ctx->device, &dsai, &ctx->decDescSet) != VK_SUCCESS) return false;
+
+	return true;
+}
+
+VMX_VulkanContext* VMX_VulkanCreateExternal(VkPhysicalDevice physDev, VkDevice device,
+                                            VkQueue computeQueue, uint32_t queueFamilyIndex)
+{
+	auto* ctx = new VMX_VulkanContext();
+	ctx->ownsDevice = false;
+	ctx->physDev = physDev;
+	ctx->device = device;
+	ctx->queue = computeQueue;
+	ctx->queueFamily = queueFamilyIndex;
+	VkPhysicalDeviceProperties props{};
+	vkGetPhysicalDeviceProperties(physDev, &props);
+	strncpy(ctx->deviceName, props.deviceName, sizeof(ctx->deviceName) - 1);
+	if (!CreatePipelines(ctx))
+	{
+		VMX_VulkanDestroy(ctx);
+		return nullptr;
+	}
+	return ctx;
+}
+
+VMX_VulkanContext* VMX_VulkanCreateStandalone(int deviceIndex)
+{
+	auto* ctx = new VMX_VulkanContext();
+	ctx->ownsDevice = true;
+
+	VkApplicationInfo ai{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
+	ai.pApplicationName = "libvmx_vulkan";
+	ai.apiVersion = VK_API_VERSION_1_1;
+
+	VkInstanceCreateInfo ici{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+	ici.pApplicationInfo = &ai;
+	if (vkCreateInstance(&ici, nullptr, &ctx->instance) != VK_SUCCESS)
+	{
+		delete ctx;
+		return nullptr;
+	}
+
+	uint32_t devCount = 0;
+	vkEnumeratePhysicalDevices(ctx->instance, &devCount, nullptr);
+	if (devCount == 0) { VMX_VulkanDestroy(ctx); return nullptr; }
+	std::vector<VkPhysicalDevice> devs(devCount);
+	vkEnumeratePhysicalDevices(ctx->instance, &devCount, devs.data());
+
+	VkPhysicalDevice picked = devs[0];
+	if (deviceIndex >= 0 && (uint32_t)deviceIndex < devCount)
+	{
+		picked = devs[deviceIndex];
+	}
+	else
+	{
+		for (auto d : devs)
+		{
+			VkPhysicalDeviceProperties p{};
+			vkGetPhysicalDeviceProperties(d, &p);
+			if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { picked = d; break; }
+		}
+	}
+	ctx->physDev = picked;
+	VkPhysicalDeviceProperties props{};
+	vkGetPhysicalDeviceProperties(picked, &props);
+	strncpy(ctx->deviceName, props.deviceName, sizeof(ctx->deviceName) - 1);
+
+	uint32_t qfCount = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(picked, &qfCount, nullptr);
+	std::vector<VkQueueFamilyProperties> qfs(qfCount);
+	vkGetPhysicalDeviceQueueFamilyProperties(picked, &qfCount, qfs.data());
+	uint32_t qfIdx = UINT32_MAX;
+	for (uint32_t i = 0; i < qfCount; i++)
+	{
+		if (qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { qfIdx = i; break; }
+	}
+	if (qfIdx == UINT32_MAX) { VMX_VulkanDestroy(ctx); return nullptr; }
+	ctx->queueFamily = qfIdx;
+
+	float prio = 1.0f;
+	VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+	qci.queueFamilyIndex = qfIdx;
+	qci.queueCount = 1;
+	qci.pQueuePriorities = &prio;
+
+	VkDeviceCreateInfo dci{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+	dci.queueCreateInfoCount = 1;
+	dci.pQueueCreateInfos = &qci;
+	if (vkCreateDevice(picked, &dci, nullptr, &ctx->device) != VK_SUCCESS)
+	{
+		VMX_VulkanDestroy(ctx);
+		return nullptr;
+	}
+	vkGetDeviceQueue(ctx->device, qfIdx, 0, &ctx->queue);
+
+	if (!CreatePipelines(ctx))
+	{
+		VMX_VulkanDestroy(ctx);
+		return nullptr;
+	}
+	return ctx;
+}
+
+void VMX_VulkanDestroy(VMX_VulkanContext* ctx)
+{
+	if (!ctx) return;
+	if (ctx->device)
+	{
+		vkDeviceWaitIdle(ctx->device);
+		FreeBuf(ctx->device, ctx->encHdrBuf);
+		FreeBuf(ctx->device, ctx->encAcBuf);
+		FreeBuf(ctx->device, ctx->encCursorDevBuf);
+		FreeBuf(ctx->device, ctx->encCursorHostBuf);
+		FreeBuf(ctx->device, ctx->encUboBuf);
+		FreeBuf(ctx->device, ctx->decHdrBuf);
+		FreeBuf(ctx->device, ctx->decAcBuf);
+		FreeBuf(ctx->device, ctx->decUboBuf);
+		if (ctx->descPool) vkDestroyDescriptorPool(ctx->device, ctx->descPool, nullptr);
+		if (ctx->encPipeline) vkDestroyPipeline(ctx->device, ctx->encPipeline, nullptr);
+		if (ctx->encPipeLayout) vkDestroyPipelineLayout(ctx->device, ctx->encPipeLayout, nullptr);
+		if (ctx->encDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->encDsl, nullptr);
+		if (ctx->decPipeline) vkDestroyPipeline(ctx->device, ctx->decPipeline, nullptr);
+		if (ctx->decPipeLayout) vkDestroyPipelineLayout(ctx->device, ctx->decPipeLayout, nullptr);
+		if (ctx->decDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->decDsl, nullptr);
+		if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, nullptr);
+		if (ctx->cmdPool) vkDestroyCommandPool(ctx->device, ctx->cmdPool, nullptr);
+		if (ctx->ownsDevice) vkDestroyDevice(ctx->device, nullptr);
+	}
+	if (ctx->ownsDevice && ctx->instance) vkDestroyInstance(ctx->instance, nullptr);
+	delete ctx;
+}
+
+const char* VMX_VulkanDeviceName(const VMX_VulkanContext* ctx) { return ctx ? ctx->deviceName : ""; }
+VkDevice VMX_VulkanGetDevice(const VMX_VulkanContext* ctx) { return ctx ? ctx->device : VK_NULL_HANDLE; }
+VkPhysicalDevice VMX_VulkanGetPhysicalDevice(const VMX_VulkanContext* ctx) { return ctx ? ctx->physDev : VK_NULL_HANDLE; }
+VkQueue VMX_VulkanGetQueue(const VMX_VulkanContext* ctx) { return ctx ? ctx->queue : VK_NULL_HANDLE; }
+uint32_t VMX_VulkanGetQueueFamily(const VMX_VulkanContext* ctx) { return ctx ? ctx->queueFamily : 0; }
+
+VMX_ERR VMX_VulkanPrepare(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, bool hasAlpha)
+{
+	if (!ctx || !vmx) return VMX_ERR_INVALID_PARAMETERS;
+	VMX_HYBRID_QUANT_PARAMS qp{};
+	if (VMX_GetHybridQuantParams(vmx, &qp) != VMX_ERR_OK) return VMX_ERR_INVALID_INSTANCE;
+
+	if (ctx->prepW == qp.width && ctx->prepH == qp.height && ctx->prepAlpha == hasAlpha)
+		return VMX_ERR_OK;
+
+	vkDeviceWaitIdle(ctx->device);
+	FreeBuf(ctx->device, ctx->encHdrBuf);
+	FreeBuf(ctx->device, ctx->encAcBuf);
+	FreeBuf(ctx->device, ctx->encCursorDevBuf);
+	FreeBuf(ctx->device, ctx->encCursorHostBuf);
+	FreeBuf(ctx->device, ctx->encUboBuf);
+	FreeBuf(ctx->device, ctx->decHdrBuf);
+	FreeBuf(ctx->device, ctx->decAcBuf);
+	FreeBuf(ctx->device, ctx->decUboBuf);
+
+	int planes = hasAlpha ? 4 : 3;
+	if (VMX_GetHybridLayout(vmx, planes, ctx->layout) != VMX_ERR_OK) return VMX_ERR_INVALID_PARAMETERS;
+
+	uint32_t hb = 0, ab = 0;
+	for (int p = 0; p < 4; p++)
+	{
+		if (p < planes)
+		{
+			ctx->hdrBase[p] = hb;
+			ctx->acBase[p] = ab;
+			hb += ctx->layout[p].totalBlocks;
+			ab += ctx->layout[p].totalAcWords;
+		}
+		else
+		{
+			ctx->hdrBase[p] = 0;
+			ctx->acBase[p] = 0;
+			ctx->layout[p] = {};
+		}
+	}
+	ctx->totalHdrBlocks = hb;
+	ctx->totalAcWords = ab;
+	ctx->sliceCount = static_cast<uint32_t>(qp.sliceCount);
+
+	const VkDeviceSize hdrBytes = static_cast<VkDeviceSize>(hb) * sizeof(VMX_HYBRID_BLOCK_HDR);
+	const VkDeviceSize acBytes = static_cast<VkDeviceSize>(ab) * sizeof(uint32_t);
+	const VkDeviceSize curBytes = static_cast<VkDeviceSize>(4u * ctx->sliceCount + 1u) * sizeof(uint32_t);
+
+	// Encode output buffers: HOST_VISIBLE | HOST_COHERENT, prefer HOST_CACHED for fast CPU readback!
+	if (!AllocBuf(ctx->physDev, ctx->device, hdrBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, ctx->encHdrBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, acBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, ctx->encAcBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, curBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+	              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false, ctx->encCursorDevBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, curBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, ctx->encCursorHostBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, sizeof(EncodeParamsUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              0, true, ctx->encUboBuf)) return VMX_ERR_UNKNOWN;
+
+	// Decode input buffers: HOST_VISIBLE | HOST_COHERENT (write-combined host RAM for fast CPU write + PCIe read)
+	if (!AllocBuf(ctx->physDev, ctx->device, hdrBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              0, true, ctx->decHdrBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, acBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              0, true, ctx->decAcBuf)) return VMX_ERR_UNKNOWN;
+	if (!AllocBuf(ctx->physDev, ctx->device, sizeof(DecodeParamsUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+	              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	              0, true, ctx->decUboBuf)) return VMX_ERR_UNKNOWN;
+
+	ctx->prepW = qp.width;
+	ctx->prepH = qp.height;
+	ctx->prepAlpha = hasAlpha;
+	return VMX_ERR_OK;
+}
+
+int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                     VkBuffer srcBgraDeviceBuf, uint32_t stridePixels,
+                                     bool hasAlpha, BYTE* dstBitstream, int maxBitstreamLen,
+                                     bool* outNonOpaque, VMX_VulkanTiming* outTiming)
+{
+	if (!ctx || !vmx || !srcBgraDeviceBuf || !dstBitstream || maxBitstreamLen <= 0) return 0;
+	if (VMX_VulkanPrepare(ctx, vmx, hasAlpha) != VMX_ERR_OK) return 0;
+
+	const double t0 = NowMs();
+
+	VMX_HYBRID_QUANT_PARAMS qp{};
+	VMX_GetHybridQuantParams(vmx, &qp);
+
+	EncodeParamsUBO ubo{};
+	ubo.Width = static_cast<uint32_t>(qp.width);
+	ubo.Height = static_cast<uint32_t>(qp.height);
+	ubo.AlignedHeight = static_cast<uint32_t>(qp.alignedHeight);
+	ubo.StridePixels = stridePixels;
+	ubo.SliceCount = static_cast<uint32_t>(qp.sliceCount);
+	ubo.ColorSpace = static_cast<uint32_t>(qp.colorSpace);
+	ubo.DcShift = static_cast<uint32_t>(qp.dcShift);
+	ubo.HasAlpha = hasAlpha ? 1u : 0u;
+	for (int p = 0; p < 4; p++)
+	{
+		ubo.PlaneBlockCols[p] = ctx->layout[p].blockCols;
+		ubo.PlaneHdrBase[p] = ctx->hdrBase[p];
+		ubo.PlaneAcBase[p] = ctx->acBase[p];
+		ubo.PlaneSliceAcStride[p] = ctx->layout[p].sliceAcWordStride;
+	}
+	memcpy(ubo.Corr, qp.corr, sizeof(ubo.Corr));
+	memcpy(ubo.Recip, qp.recip, sizeof(ubo.Recip));
+	memcpy(ubo.Scale, qp.scale, sizeof(ubo.Scale));
+	memcpy(ctx->encUboBuf.mapped, &ubo, sizeof(ubo));
+
+	VkDescriptorBufferInfo bi[5] = {
+		{ srcBgraDeviceBuf, 0, VK_WHOLE_SIZE },
+		{ ctx->encHdrBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encAcBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encCursorDevBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encUboBuf.buf, 0, sizeof(EncodeParamsUBO) },
+	};
+	VkWriteDescriptorSet wd[5] = {};
+	for (int i = 0; i < 5; i++)
+	{
+		wd[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		wd[i].dstSet = ctx->encDescSet;
+		wd[i].dstBinding = i;
+		wd[i].descriptorCount = 1;
+		wd[i].descriptorType = (i < 4) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		wd[i].pBufferInfo = &bi[i];
+	}
+	vkUpdateDescriptorSets(ctx->device, 5, wd, 0, nullptr);
+
+	vkResetFences(ctx->device, 1, &ctx->fence);
+	vkResetCommandBuffer(ctx->cmdBuf, 0);
+	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(ctx->cmdBuf, &cbbi);
+
+	// Zero device-local atomic cursors + nonOpaqueFlag on GPU
+	vkCmdFillBuffer(ctx->cmdBuf, ctx->encCursorDevBuf.buf, 0, ctx->encCursorDevBuf.size, 0);
+	VkMemoryBarrier mbFill{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbFill.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	mbFill.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+	vkCmdPipelineBarrier(ctx->cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+	                     0, 1, &mbFill, 0, nullptr, 0, nullptr);
+
+	vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->encPipeline);
+	vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->encPipeLayout, 0, 1, &ctx->encDescSet, 0, nullptr);
+	vkCmdDispatch(ctx->cmdBuf, ctx->layout[1].blockCols, static_cast<uint32_t>(qp.alignedHeight >> 3), 1);
+
+	// Copy tiny cursor buffer back to host + make shader writes host-visible
+	VkMemoryBarrier mbPost{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbPost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+	mbPost.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT;
+	vkCmdPipelineBarrier(ctx->cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+	                     VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+	                     0, 1, &mbPost, 0, nullptr, 0, nullptr);
+	VkBufferCopy curCopy{ 0, 0, ctx->encCursorDevBuf.size };
+	vkCmdCopyBuffer(ctx->cmdBuf, ctx->encCursorDevBuf.buf, ctx->encCursorHostBuf.buf, 1, &curCopy);
+	vkEndCommandBuffer(ctx->cmdBuf);
+
+	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &ctx->cmdBuf;
+	if (vkQueueSubmit(ctx->queue, 1, &si, ctx->fence) != VK_SUCCESS) return 0;
+	if (vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
+
+	const double t1 = NowMs();
+
+	const uint32_t* cursors = static_cast<const uint32_t*>(ctx->encCursorHostBuf.mapped);
+	if (outNonOpaque) *outNonOpaque = (cursors[4u * ctx->sliceCount] != 0u);
+
+	int planes = hasAlpha ? 4 : 3;
+	VMX_HYBRID_PLANE hp[4] = {};
+	auto* baseHdr = static_cast<VMX_HYBRID_BLOCK_HDR*>(ctx->encHdrBuf.mapped);
+	auto* baseAc = static_cast<uint32_t*>(ctx->encAcBuf.mapped);
+	size_t usedAcWords = 0;
+	for (int p = 0; p < planes; p++)
+	{
+		hp[p] = ctx->layout[p];
+		hp[p].blocks = baseHdr + ctx->hdrBase[p];
+		hp[p].acWords = baseAc + ctx->acBase[p];
+		for (uint32_t s = 0; s < ctx->sliceCount; s++)
+			usedAcWords += cursors[p * ctx->sliceCount + s];
+	}
+
+	if (VMX_EncodeFromCompactBlocks(vmx, hp, planes, 0) != VMX_ERR_OK) return 0;
+	int encodedBytes = VMX_SaveTo(vmx, dstBitstream, maxBitstreamLen);
+
+	const double t2 = NowMs();
+	if (outTiming)
+	{
+		outTiming->gpuSubmitWaitMs = t1 - t0;
+		outTiming->cpuEntropyMs = t2 - t1;
+		outTiming->totalMs = t2 - t0;
+		outTiming->compactReadOrWriteBytes = static_cast<size_t>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR) + usedAcWords * sizeof(uint32_t);
+	}
+	return encodedBytes;
+}
+
+VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                       const BYTE* srcBitstream, int bitstreamLen,
+                                       VkBuffer dstBgraDeviceBuf, uint32_t stridePixels,
+                                       bool hasAlpha, VMX_VulkanTiming* outTiming)
+{
+	if (!ctx || !vmx || !srcBitstream || bitstreamLen <= 0 || !dstBgraDeviceBuf) return VMX_ERR_INVALID_PARAMETERS;
+	if (VMX_VulkanPrepare(ctx, vmx, hasAlpha) != VMX_ERR_OK) return VMX_ERR_UNKNOWN;
+
+	const double t0 = NowMs();
+
+	VMX_ERR err = VMX_LoadFrom(vmx, const_cast<BYTE*>(srcBitstream), bitstreamLen);
+	if (err != VMX_ERR_OK) return err;
+
+	int planes = hasAlpha ? 4 : 3;
+	VMX_HYBRID_PLANE hp[4] = {};
+	auto* baseHdr = static_cast<VMX_HYBRID_BLOCK_HDR*>(ctx->decHdrBuf.mapped);
+	auto* baseAc = static_cast<uint32_t*>(ctx->decAcBuf.mapped);
+	for (int p = 0; p < planes; p++)
+	{
+		hp[p] = ctx->layout[p];
+		hp[p].blocks = baseHdr + ctx->hdrBase[p];
+		hp[p].acWords = baseAc + ctx->acBase[p];
+	}
+
+	err = VMX_DecodeToCompactBlocks(vmx, hp, planes);
+	if (err != VMX_ERR_OK) return err;
+
+	const double t1 = NowMs();
+
+	VMX_HYBRID_QUANT_PARAMS qp{};
+	VMX_GetHybridQuantParams(vmx, &qp);
+
+	DecodeParamsUBO ubo{};
+	ubo.Width = static_cast<uint32_t>(qp.width);
+	ubo.Height = static_cast<uint32_t>(qp.height);
+	ubo.AlignedHeight = static_cast<uint32_t>(qp.alignedHeight);
+	ubo.StridePixels = stridePixels;
+	ubo.ColorSpace = static_cast<uint32_t>(qp.colorSpace);
+	ubo.HasAlpha = hasAlpha ? 1u : 0u;
+	for (int p = 0; p < 4; p++)
+	{
+		ubo.PlaneBlockCols[p] = ctx->layout[p].blockCols;
+		ubo.PlaneHdrBase[p] = ctx->hdrBase[p];
+		ubo.PlaneAcBase[p] = ctx->acBase[p];
+	}
+	memcpy(ubo.Dequant, qp.dequant, sizeof(ubo.Dequant));
+	memcpy(ctx->decUboBuf.mapped, &ubo, sizeof(ubo));
+
+	VkDescriptorBufferInfo bi[4] = {
+		{ ctx->decHdrBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->decAcBuf.buf, 0, VK_WHOLE_SIZE },
+		{ dstBgraDeviceBuf, 0, VK_WHOLE_SIZE },
+		{ ctx->decUboBuf.buf, 0, sizeof(DecodeParamsUBO) },
+	};
+	VkWriteDescriptorSet wd[4] = {};
+	for (int i = 0; i < 4; i++)
+	{
+		wd[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		wd[i].dstSet = ctx->decDescSet;
+		wd[i].dstBinding = i;
+		wd[i].descriptorCount = 1;
+		wd[i].descriptorType = (i < 3) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		wd[i].pBufferInfo = &bi[i];
+	}
+	vkUpdateDescriptorSets(ctx->device, 4, wd, 0, nullptr);
+
+	vkResetFences(ctx->device, 1, &ctx->fence);
+	vkResetCommandBuffer(ctx->cmdBuf, 0);
+	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(ctx->cmdBuf, &cbbi);
+	vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->decPipeline);
+	vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->decPipeLayout, 0, 1, &ctx->decDescSet, 0, nullptr);
+	vkCmdDispatch(ctx->cmdBuf, ctx->layout[1].blockCols, static_cast<uint32_t>(qp.alignedHeight >> 3), 1);
+	vkEndCommandBuffer(ctx->cmdBuf);
+
+	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &ctx->cmdBuf;
+	if (vkQueueSubmit(ctx->queue, 1, &si, ctx->fence) != VK_SUCCESS) return VMX_ERR_UNKNOWN;
+	if (vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return VMX_ERR_UNKNOWN;
+
+	const double t2 = NowMs();
+	if (outTiming)
+	{
+		outTiming->cpuEntropyMs = t1 - t0;
+		outTiming->gpuSubmitWaitMs = t2 - t1;
+		outTiming->totalMs = t2 - t0;
+		outTiming->compactReadOrWriteBytes = static_cast<size_t>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR);
+	}
+	return VMX_ERR_OK;
+}
+
+bool VMX_VulkanCreateBuffer(VMX_VulkanContext* ctx, VkDeviceSize size, VkBufferUsageFlags usage,
+                            VkMemoryPropertyFlags props, VkBuffer* outBuf, VkDeviceMemory* outMem)
+{
+	if (!ctx || !outBuf || !outMem) return false;
+	GpuBuf g{};
+	if (!AllocBuf(ctx->physDev, ctx->device, size, usage, props, 0, false, g)) return false;
+	*outBuf = g.buf;
+	*outMem = g.mem;
+	return true;
+}
+
+bool VMX_VulkanCopyBufferSync(VMX_VulkanContext* ctx, VkBuffer src, VkBuffer dst, VkDeviceSize size)
+{
+	if (!ctx || !src || !dst || size == 0) return false;
+	vkResetFences(ctx->device, 1, &ctx->fence);
+	vkResetCommandBuffer(ctx->cmdBuf, 0);
+	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(ctx->cmdBuf, &cbbi);
+	VkBufferCopy region{ 0, 0, size };
+	vkCmdCopyBuffer(ctx->cmdBuf, src, dst, 1, &region);
+	vkEndCommandBuffer(ctx->cmdBuf);
+	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &ctx->cmdBuf;
+	if (vkQueueSubmit(ctx->queue, 1, &si, ctx->fence) != VK_SUCCESS) return false;
+	return vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+}

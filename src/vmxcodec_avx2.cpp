@@ -5723,6 +5723,327 @@ int VMX_BGRXToUYVYConditionalInternal_256(BYTE* pSrc, BYTE* pSrcPrev, int srcStr
 	}
 	return changed;
 }
+
+//===========================================================================
+// Hybrid compact-block entropy encode / decode (AVX2 + BMI2).
+// Decouples entropy coding from FDCT/IDCT and pixel conversion so an external
+// or GPU transform can produce/consume per-block compact coefficients while
+// preserving bit-exact VMX1 streams.
+//===========================================================================
+
+static VMX_FORCEINLINE uint32_t VMX_AcToMagSignPlusOne(int16_t raw)
+{
+	int32_t r = (int32_t)raw;
+	int32_t doubled = r + r;
+	if (doubled > 32767) doubled = 32767;
+	else if (doubled < -32768) doubled = -32768;
+	return (uint32_t)(uint16_t)((int16_t)(doubled ^ (r >> 15)) + 1);
+}
+
+void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_HYBRID_PLANE* hp, int sliceIdx)
+{
+	(void)instance;
+	(void)pPlane;
+	const int blocks = (int)hp->blockCols * 2;
+	const VMX_HYBRID_BLOCK_HDR* inBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
+	const uint32_t* acWords = hp->acWords;
+
+	VMX_SLICE_DATA dataDC = s->DC;
+	VMX_SLICE_DATA dataAC = s->AC;
+	short dcPred = 0;
+	uint32_t numZeros = 0;
+	uint32_t input = 0;
+	uint32_t bc = 0;
+
+	const uint32_t* acEncLut = VMX_GetAcEncLut();
+
+	uint64_t acc = (dataAC.BitsLeft < VMX_BITSSIZE) ? (uint64_t)(dataAC.Temp >> dataAC.BitsLeft) : 0;
+	uint32_t cnt = VMX_BITSSIZE - dataAC.BitsLeft;
+	BYTE* sp = dataAC.StreamPos;
+	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64u - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7u; }
+
+#define VMX_H_PUTBITS(code, len) { \
+		uint32_t _len = (uint32_t)(len); \
+		acc = (acc << _len) | (uint64_t)(code); \
+		cnt += _len; \
+		uint64_t _o = VMX_BUFFERSWAP(acc << (64u - cnt)); \
+		memcpy(sp, &_o, 8); \
+		sp += cnt >> 3; \
+		cnt &= 7u; \
+	}
+#define VMX_H_PUTZERORUN(n) { \
+		if (n) { \
+			uint32_t zb = 32u - __lzcnt(n); \
+			VMX_H_PUTBITS(((uint64_t)1 << (zb + zb - 1u)) | (uint64_t)(n), zb + zb); \
+		} \
+	}
+#define VMX_H_ENC_SYM(r_in, v_in, c_out, l_out) { \
+		uint32_t _r = (uint32_t)(r_in); \
+		uint32_t _v = (uint32_t)(v_in); \
+		if (VMX_ENC_LIKELY((_r < 16u) & (_v < 64u))) { \
+			uint32_t _e = acEncLut[(_r << 6) | _v]; \
+			(c_out) = (uint64_t)(_e >> 8); \
+			(l_out) = _e & 0xFFu; \
+		} else { \
+			GolombZeroCodeLookup _zl = GolombZeroCodeLut[_r]; \
+			uint32_t _vl = GolombLengthLut[_v]; \
+			(c_out) = ((uint64_t)_zl.value << _vl) | (uint64_t)_v; \
+			(l_out) = (uint32_t)_zl.length + _vl; \
+		} \
+	}
+
+	for (int b = 0; b < blocks; b++)
+	{
+		const VMX_HYBRID_BLOCK_HDR& hdr = inBlocks[b];
+		short dc = (short)hdr.dc;
+		EncodeDC(dataDC, (dc - dcPred));
+		dcPred = dc;
+		if (b & 1) EmitBitsMax(dataDC);
+
+		uint64_t m = ((uint64_t)hdr.maskHi << 32) | (uint64_t)(hdr.maskLo & ~1u);
+		if (!m)
+		{
+			numZeros += 64u;
+			continue;
+		}
+		const int16_t* ac16 = reinterpret_cast<const int16_t*>(acWords + hdr.acWordOffset);
+		uint32_t acIdx = 0;
+
+		uint32_t p = (uint32_t)_tzcnt_u64(m);
+		m = _blsr_u64(m);
+		uint32_t run = numZeros + p;
+		uint32_t v = VMX_AcToMagSignPlusOne(ac16[acIdx++]);
+		uint32_t last = p;
+		uint64_t c1;
+		uint32_t l1;
+		bool fused = true;
+		if (VMX_ENC_LIKELY((run < 16u) & (v < 64u)))
+		{
+			uint32_t e = acEncLut[(run << 6) | v];
+			c1 = e >> 8;
+			l1 = e & 0xFFu;
+		}
+		else
+		{
+			uint32_t zb = 32u - __lzcnt(run);
+			uint32_t rl = zb + zb;
+			uint64_t rc = ((uint64_t)1 << (rl - 1u)) | (uint64_t)run;
+			uint32_t vl = GolombLengthLut[v];
+			if (VMX_ENC_LIKELY(rl + vl <= 57u))
+			{
+				c1 = (rc << vl) | (uint64_t)v;
+				l1 = rl + vl;
+			}
+			else
+			{
+				VMX_H_PUTBITS(rc, rl);
+				VMX_H_PUTBITS((uint64_t)v, vl);
+				fused = false;
+				c1 = 0; l1 = 0;
+			}
+		}
+		if (fused)
+		{
+			if (m)
+			{
+				uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+				uint32_t v2 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+				uint64_t c2; uint32_t l2;
+				VMX_H_ENC_SYM(p2 - last - 1u, v2, c2, l2);
+				if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
+				{
+					m = _blsr_u64(m);
+					acIdx++;
+					last = p2;
+					c1 = (c1 << l2) | c2;
+					l1 += l2;
+					if (m && l1 <= 38u)
+					{
+						uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+						uint32_t v3 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+						uint64_t c3; uint32_t l3;
+						VMX_H_ENC_SYM(p3 - last - 1u, v3, c3, l3);
+						if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+						{
+							m = _blsr_u64(m);
+							acIdx++;
+							last = p3;
+							c1 = (c1 << l3) | c3;
+							l1 += l3;
+						}
+					}
+				}
+			}
+			VMX_H_PUTBITS(c1, l1);
+		}
+		while (m)
+		{
+			p = (uint32_t)_tzcnt_u64(m);
+			m = _blsr_u64(m);
+			uint32_t v1 = VMX_AcToMagSignPlusOne(ac16[acIdx++]);
+			VMX_H_ENC_SYM(p - last - 1u, v1, c1, l1);
+			last = p;
+			if (m)
+			{
+				uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+				uint32_t v2 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+				uint64_t c2; uint32_t l2;
+				VMX_H_ENC_SYM(p2 - last - 1u, v2, c2, l2);
+				if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
+				{
+					m = _blsr_u64(m);
+					acIdx++;
+					last = p2;
+					c1 = (c1 << l2) | c2;
+					l1 += l2;
+					if (m && l1 <= 38u)
+					{
+						uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+						uint32_t v3 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+						uint64_t c3; uint32_t l3;
+						VMX_H_ENC_SYM(p3 - last - 1u, v3, c3, l3);
+						if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+						{
+							m = _blsr_u64(m);
+							acIdx++;
+							last = p3;
+							c1 = (c1 << l3) | c3;
+							l1 += l3;
+						}
+					}
+				}
+			}
+			VMX_H_PUTBITS(c1, l1);
+		}
+		numZeros = 63u - last;
+	}
+	if (blocks & 1) EmitBitsMax(dataDC);
+	if (numZeros) VMX_H_PUTZERORUN(numZeros);
+
+	dataAC.StreamPos = sp;
+	dataAC.BitsLeft = VMX_BITSSIZE - cnt;
+	dataAC.Temp = cnt ? (buffer_t)(acc << (64u - cnt)) : 0;
+#undef VMX_H_ENC_SYM
+#undef VMX_H_PUTBITS
+#undef VMX_H_PUTZERORUN
+
+	FlushRemainingBits(dataAC);
+	FlushRemainingBits(dataDC);
+	s->DC = dataDC;
+	s->AC = dataAC;
+}
+
+static VMX_FORCEINLINE void VMX_CompactOneBlock256(short dc, short* blk, BYTE& flag, VMX_HYBRID_BLOCK_HDR& outHdr, uint32_t* acWords, uint32_t& acWordCursor)
+{
+	outHdr.dc = (int32_t)dc;
+	if (!flag)
+	{
+		outHdr.acWordOffset = 0;
+		outHdr.maskLo = 0;
+		outHdr.maskHi = 0;
+		return;
+	}
+	const __m256i zo = _mm256_setzero_si256();
+	__m256i e0 = _mm256_cmpeq_epi16(_mm256_load_si256((const __m256i*)(blk + 0)), zo);
+	__m256i e1 = _mm256_cmpeq_epi16(_mm256_load_si256((const __m256i*)(blk + 16)), zo);
+	__m256i e2 = _mm256_cmpeq_epi16(_mm256_load_si256((const __m256i*)(blk + 32)), zo);
+	__m256i e3 = _mm256_cmpeq_epi16(_mm256_load_si256((const __m256i*)(blk + 48)), zo);
+	__m256i p01 = _mm256_permute4x64_epi64(_mm256_packs_epi16(e0, e1), 0xD8);
+	__m256i p23 = _mm256_permute4x64_epi64(_mm256_packs_epi16(e2, e3), 0xD8);
+	uint32_t maskLo = (~(uint32_t)_mm256_movemask_epi8(p01)) & ~1u;
+	uint32_t maskHi = ~(uint32_t)_mm256_movemask_epi8(p23);
+
+	// Preserve bit 0 of maskLo as the decoder's non-DC-only flag (matches VMX_DecodePlaneTail256T bit-exact).
+	outHdr.maskLo = maskLo | 1u;
+	outHdr.maskHi = maskHi;
+	uint64_t m = ((uint64_t)maskHi << 32) | (uint64_t)maskLo;
+	if (m)
+	{
+		uint32_t startWord = acWordCursor;
+		outHdr.acWordOffset = startWord;
+		int16_t* dst16 = reinterpret_cast<int16_t*>(acWords + startWord);
+		uint32_t cnt = 0;
+		while (m)
+		{
+			uint32_t p = (uint32_t)_tzcnt_u64(m);
+			m = _blsr_u64(m);
+			dst16[cnt++] = blk[p];
+		}
+		if (cnt & 1u) dst16[cnt++] = 0;
+		acWordCursor = startWord + (cnt >> 1);
+	}
+	else
+	{
+		outHdr.acWordOffset = 0;
+	}
+	VMX_ClearCoefBlock256(blk);
+	flag = 0;
+}
+
+static void VMX_DecodeCompactPlaneTail256(VMX_INSTANCE* instance, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, short* coef, BYTE* flags, VMX_HYBRID_PLANE* hp, int sliceIdx)
+{
+	const int blocks = (int)hp->blockCols * 2;
+	VMX_HYBRID_BLOCK_HDR* outBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
+	uint32_t* acWords = hp->acWords;
+	uint32_t acWordCursor = static_cast<uint32_t>(sliceIdx) * hp->sliceAcWordStride;
+
+	int dcPred = 0;
+	const int dcScale = 1 << instance->DCShift;
+	VMX_SLICE_DATA dataDC = s->DC;
+	const BYTE* dcPtr; uint64_t dcBuf; uint32_t dcLeft;
+	VMX_InitAcLeft(dataDC, dcPtr, dcBuf, dcLeft);
+
+	int b = 0;
+	for (; b + 1 < blocks; b += 2)
+	{
+		short dcA, dcB;
+		VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, dcA, dcB);
+		VMX_CompactOneBlock256(dcA, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor);
+		VMX_CompactOneBlock256(dcB, coef + (b + 1) * 64, flags[b + 1], outBlocks[b + 1], acWords, acWordCursor);
+	}
+	for (; b < blocks; b++)
+	{
+		short dc = VMX_DecodeDcOneLeft(dcPtr, dcBuf, dcLeft, dcScale);
+		dc = static_cast<short>(dc + dcPred);
+		dcPred = dc;
+		VMX_CompactOneBlock256(dc, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor);
+	}
+
+	s->AC = dataAC;
+	s->DC = VMX_FinishAcLeft(dataDC, dcPtr, dcLeft, 0);
+}
+
+void VMX_DecodeCompactPlanePair256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB, VMX_HYBRID_PLANE* hp, int sliceIdxA, int sliceIdxB)
+{
+	static thread_local VMX_PairScratch scratch;
+	int blocks = (pPlane->Stride >> 3) * (VMX_SLICE_HEIGHT >> 3);
+	scratch.Ensure(blocks);
+	short* cA = scratch.Coef[0];
+	short* cB = scratch.Coef[1];
+	BYTE* fA = scratch.Flags[0];
+	BYTE* fB = scratch.Flags[1];
+
+	VMX_SLICE_DATA dA = sA->AC;
+	VMX_SLICE_DATA dB = sB->AC;
+	VMX_DecodeAcPairLeft256(dA, dB, blocks, cA, cB);
+
+	VMX_DecodeCompactPlaneTail256(instance, sA, dA, cA, fA, hp, sliceIdxA);
+	VMX_DecodeCompactPlaneTail256(instance, sB, dB, cB, fB, hp, sliceIdxB);
+}
+
+void VMX_DecodeCompactPlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_HYBRID_PLANE* hp, int sliceIdx)
+{
+	static thread_local VMX_PairScratch scratch;
+	int blocks = (pPlane->Stride >> 3) * (VMX_SLICE_HEIGHT >> 3);
+	scratch.Ensure(blocks);
+	short* c = scratch.Coef[0];
+	BYTE* f = scratch.Flags[0];
+
+	VMX_SLICE_DATA d = s->AC;
+	VMX_DecodeAcSingleLeft256(d, blocks, c);
+
+	VMX_DecodeCompactPlaneTail256(instance, s, d, c, f, hp, sliceIdx);
+}
 #endif
 
 #if defined(VMX_AVX2_BMI2_PUSHED)
