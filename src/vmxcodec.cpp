@@ -24,6 +24,7 @@
 */
 #include "pch.h"
 #include "vmxcodec.h"
+#include <vector>
 #include "thread_tasks.h"
 #include <thread>
 #include <atomic>
@@ -550,6 +551,97 @@ inline void VMX_ConfigureInterlaced(VMX_INSTANCE* instance, int interlaced) {
 	}
 }
 
+//Copies of the compressed slice streams in VMX_SaveTo/VMX_LoadFrom. A high-bitrate 4K frame is several MB, which
+//one thread copies in close to a millisecond; with more than one thread and enough bytes the copies are handed out
+//to the instance's threads (the calling thread takes part). Every copy goes to its own disjoint range, so the bytes
+//written are the same as the serial loop. Below about 1 MB waking the threads costs more than it saves, hence the
+//2 MB threshold; smaller frames keep the original loop.
+#if defined(_MSC_VER)
+#define VMX_NOINLINE __declspec(noinline)
+#else
+#define VMX_NOINLINE __attribute__((noinline))
+#endif
+struct VMX_COPY_JOB { BYTE* dst; const BYTE* src; uint32_t len; };
+static const size_t VMX_PARALLEL_COPY_MIN = 2 * 1024 * 1024;
+static void VMX_CopyJobs(VMX_INSTANCE* instance, const VMX_COPY_JOB* jobs, int count, size_t totalBytes)
+{
+	int numThreads = instance->Threads;
+	if (numThreads <= 1 || totalBytes < VMX_PARALLEL_COPY_MIN)
+	{
+		for (int i = 0; i < count; i++) memcpy(jobs[i].dst, jobs[i].src, jobs[i].len);
+		return;
+	}
+	std::atomic<int> next(0);
+	auto worker = [jobs, count, &next] {
+		int i;
+		while ((i = next.fetch_add(4, std::memory_order_relaxed)) < count)
+		{
+			int e = (i + 4 < count) ? i + 4 : count;
+			for (; i < e; i++) memcpy(jobs[i].dst, jobs[i].src, jobs[i].len);
+		}
+	};
+	for (int i = 1; i < numThreads; i++) instance->Tasks->tasks[i]->Push(worker);
+	worker();
+	for (int i = 1; i < numThreads; i++) instance->Tasks->tasks[i]->Join();
+}
+
+//Large-frame path of VMX_LoadFrom: parse and check every length first, then copy the streams on the instance's
+//threads. On an error the slices that passed are still copied before returning, as the slice-by-slice loop did.
+static VMX_NOINLINE VMX_ERR VMX_LoadStreamsParallel(VMX_INSTANCE* instance, BYTE* b, BYTE* maxB)
+{
+	uint32_t len = 0;
+	std::vector<VMX_COPY_JOB> jobs;
+	jobs.reserve((size_t)instance->SliceCount * 2);
+	size_t totalBytes = 0;
+	VMX_ERR err = VMX_ERR_OK;
+	auto finish = [&]() {
+		VMX_CopyJobs(instance, jobs.data(), (int)jobs.size(), totalBytes);
+		for (size_t j = 0; j < jobs.size(); j++)
+		{
+			int i = (int)(j % instance->SliceCount);
+			VMX_SLICE_DATA d = (j < (size_t)instance->SliceCount) ? instance->Slices[i]->DC : instance->Slices[i]->AC;
+			VMX_GuardLoadedStream(d, jobs[j].len);
+		}
+	};
+#define CHECKBUFF_LOAD(checkNumBytes) \
+{ \
+	if ((size_t)(maxB - b) < (size_t)(checkNumBytes)) { err = VMX_ERR_BUFFER_OVERFLOW; break; } \
+}
+	for (int i = 0; i < instance->SliceCount; i++)
+	{
+		VMX_SLICE_DATA d = instance->Slices[i]->DC;
+		CHECKBUFF_LOAD(4);
+		memcpy(&len, b, sizeof(uint32_t));
+		b += 4;
+		CHECKBUFF_LOAD(len);
+		if (len > d.MaxStreamLength) { err = VMX_ERR_BUFFER_OVERFLOW; break; }
+		jobs.push_back({ d.Stream, b, len });
+		totalBytes += len;
+		b += len;
+		instance->Slices[i]->DC.StreamLength = len;
+	}
+	//We may be loading a preview only image which only has DC
+	if (err == VMX_ERR_OK && b < maxB)
+	{
+		for (int i = 0; i < instance->SliceCount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->AC;
+			CHECKBUFF_LOAD(4);
+			memcpy(&len, b, sizeof(uint32_t));
+			b += 4;
+			CHECKBUFF_LOAD(len);
+			if (len > d.MaxStreamLength) { err = VMX_ERR_BUFFER_OVERFLOW; break; }
+			jobs.push_back({ d.Stream, b, len });
+			totalBytes += len;
+			b += len;
+			instance->Slices[i]->AC.StreamLength = len;
+		}
+	}
+#undef CHECKBUFF_LOAD
+	finish();
+	return err;
+}
+
 VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 {
 	if (!instance) return VMX_ERR_INVALID_INSTANCE;
@@ -582,25 +674,16 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 			VMX_SetQualityInternal(instance, b[offset + 1]);
 			b += (3 + offset);
 			uint32_t len = 0;
-			for (int i = 0; i < instance->SliceCount; i++)
+			if (instance->Threads > 1 && (size_t)dataLen >= VMX_PARALLEL_COPY_MIN)
 			{
-				VMX_SLICE_DATA d = instance->Slices[i]->DC;
-				CHECKBUFF(4);
-				memcpy(&len, b, sizeof(uint32_t));
-				b += 4;
-				CHECKBUFF(len);
-				if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
-				memcpy(d.Stream, b, len);
-				b += len;
-				VMX_GuardLoadedStream(d, len);
-				instance->Slices[i]->DC.StreamLength = len;
+				VMX_ERR err = VMX_LoadStreamsParallel(instance, b, maxB);
+				if (err != VMX_ERR_OK) return err;
 			}
-			//We may be loading a preview only image which only has DC
-			if (b < maxB)
+			else
 			{
 				for (int i = 0; i < instance->SliceCount; i++)
 				{
-					VMX_SLICE_DATA d = instance->Slices[i]->AC;
+					VMX_SLICE_DATA d = instance->Slices[i]->DC;
 					CHECKBUFF(4);
 					memcpy(&len, b, sizeof(uint32_t));
 					b += 4;
@@ -609,7 +692,24 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 					memcpy(d.Stream, b, len);
 					b += len;
 					VMX_GuardLoadedStream(d, len);
-					instance->Slices[i]->AC.StreamLength = len;
+					instance->Slices[i]->DC.StreamLength = len;
+				}
+				//We may be loading a preview only image which only has DC
+				if (b < maxB)
+				{
+					for (int i = 0; i < instance->SliceCount; i++)
+					{
+						VMX_SLICE_DATA d = instance->Slices[i]->AC;
+						CHECKBUFF(4);
+						memcpy(&len, b, sizeof(uint32_t));
+						b += 4;
+						CHECKBUFF(len);
+						if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
+						memcpy(d.Stream, b, len);
+						b += len;
+						VMX_GuardLoadedStream(d, len);
+						instance->Slices[i]->AC.StreamLength = len;
+					}
 				}
 			}
 			//instance->Format = (VMX_FORMAT)format;
@@ -1357,6 +1457,32 @@ VMX_API void VMX_SetThreads(VMX_INSTANCE* instance, int numThreads)
 		}
 	}
 }
+//Large-frame path of VMX_SaveTo: lay out the slices and write their lengths first, then copy the streams on the
+//instance's threads. On an overflow the slices that fitted are still copied, as before; returns nullptr then.
+static VMX_NOINLINE BYTE* VMX_SaveStreamsParallel(VMX_INSTANCE* instance, BYTE* b, BYTE* maxB, int slicecount)
+{
+	uint32_t len = 0;
+	std::vector<VMX_COPY_JOB> jobs;
+	jobs.reserve((size_t)slicecount * 2);
+	size_t totalBytes = 0;
+	bool overflow = false;
+	for (int pass = 0; pass < 2 && !overflow; pass++)
+	{
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = pass ? instance->Slices[i]->AC : instance->Slices[i]->DC;
+			len = d.StreamPos - d.Stream;
+			if ((size_t)(maxB - b) < (size_t)len + 4) { overflow = true; break; }
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			jobs.push_back({ b, d.Stream, len });
+			totalBytes += len;
+			b += len;
+		}
+	}
+	VMX_CopyJobs(instance, jobs.data(), (int)jobs.size(), totalBytes);
+	return overflow ? nullptr : b;
+}
 VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 {
 	// the contract is "0 = failure, >0 = bytes written". The old
@@ -1396,25 +1522,42 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 		b += 3;
 	}
 	uint32_t len = 0;
-	for (int i = 0; i < slicecount; i++)
+	size_t streamBytes = 0;
+	if (instance->Threads > 1)
 	{
-		VMX_SLICE_DATA d = instance->Slices[i]->DC;
-		len = d.StreamPos - d.Stream;
-		CHECKBUFF_SAVE(len + 4);
-		memcpy(b, &len, sizeof(uint32_t));
-		b += 4;
-		memcpy(b, d.Stream, len);
-		b += len;
+		for (int i = 0; i < slicecount; i++)
+		{
+			streamBytes += (size_t)(instance->Slices[i]->DC.StreamPos - instance->Slices[i]->DC.Stream);
+			streamBytes += (size_t)(instance->Slices[i]->AC.StreamPos - instance->Slices[i]->AC.Stream);
+		}
 	}
-	for (int i = 0; i < slicecount; i++)
+	if (streamBytes >= VMX_PARALLEL_COPY_MIN)
 	{
-		VMX_SLICE_DATA d = instance->Slices[i]->AC;
-		len = d.StreamPos - d.Stream;
-		CHECKBUFF_SAVE(len + 4);
-		memcpy(b, &len, sizeof(uint32_t));
-		b += 4;
-		memcpy(b, d.Stream, len);
-		b += len;
+		b = VMX_SaveStreamsParallel(instance, b, maxB, slicecount);
+		if (!b) return 0;
+	}
+	else
+	{
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->DC;
+			len = d.StreamPos - d.Stream;
+			CHECKBUFF_SAVE(len + 4);
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			memcpy(b, d.Stream, len);
+			b += len;
+		}
+		for (int i = 0; i < slicecount; i++)
+		{
+			VMX_SLICE_DATA d = instance->Slices[i]->AC;
+			len = d.StreamPos - d.Stream;
+			CHECKBUFF_SAVE(len + 4);
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			memcpy(b, d.Stream, len);
+			b += len;
+		}
 	}
 	len = b - dst;
 	VMX_AdjustBitrate(instance, len);
