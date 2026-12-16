@@ -790,7 +790,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256_16(short* srca, short* srcb, unsigned shor
 	r_xmm0 = _mm256_shuffle_epi32(r_xmm0, 0xff);
 	r_xmm2 = _mm256_madd_epi16(r_xmm2, *((__m256i*) & tab_i_04_256[16]));
 	r_xmm4 = _mm256_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm256_add_epi32(r_xmm1, *((__m256i*) round_inv_row_256));
+	r_xmm1 = _mm256_add_epi32(r_xmm1, *((__m256i*) round_inv_row_256_10));
 	r_xmm4 = _mm256_shufflelo_epi16(r_xmm4, 0xd8);
 	r_xmm0 = _mm256_madd_epi16(r_xmm0, *((__m256i*) & tab_i_04_256[48]));
 	__m256i r_xmm5 = _mm256_shuffle_epi32(r_xmm4, 0);
