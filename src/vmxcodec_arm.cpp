@@ -1878,6 +1878,12 @@ void VMX_EncodePlaneInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 #endif
 }
 
+int VMX_EncodeSliceFromUYVY(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+	(void)instance; (void)s; (void)src; (void)srcStride; (void)size;
+	return 0;
+}
+
 void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 #if defined(AVX2)

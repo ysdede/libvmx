@@ -1228,35 +1228,88 @@ static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0
 
 }
 
+// Where the 8-bit samples of a 16x8 block pair come from.
+// PLANAR: a plane, 16 bytes per row. The others read the packed UYVY source directly,
+// so the encoder can skip VMX_UYVYToPlanar: UYVY_Y takes the Y of 16 pixels (32 bytes),
+// UYVY_U / UYVY_V take 16 chroma samples (64 bytes, 32 pixels) per row.
+enum { VMX_SRC_PLANAR = 0, VMX_SRC_UYVY_Y = 1, VMX_SRC_UYVY_U = 2, VMX_SRC_UYVY_V = 3 };
+
+// One row of a block pair as 16-bit samples: block A in the low lane, block B in the high lane,
+// the same layout _mm256_cvtepu8_epi16 gives for 16 planar bytes.
+template<int SRC>
+static inline __m256i VMX_LoadBlockPairRow256(const BYTE* src)
+{
+	if (SRC == VMX_SRC_PLANAR)
+		return _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)src));
+	if (SRC == VMX_SRC_UYVY_Y) //U Y V Y: Y is the high byte of each 16-bit pair, pixels 0-7 | 8-15 already
+		return _mm256_srli_epi16(_mm256_loadu_si256((const __m256i*)src), 8);
+	__m256i p0 = _mm256_loadu_si256((const __m256i*)src);        //chroma 0-3 | 4-7, one per dword
+	__m256i p1 = _mm256_loadu_si256((const __m256i*)(src + 32)); //chroma 8-11 | 12-15
+	if (SRC == VMX_SRC_UYVY_U) {
+		const __m256i lowByte = _mm256_set1_epi32(0xFF);
+		p0 = _mm256_and_si256(p0, lowByte);
+		p1 = _mm256_and_si256(p1, lowByte);
+	}
+	else {
+		p0 = _mm256_srli_epi32(_mm256_slli_epi32(p0, 8), 24);
+		p1 = _mm256_srli_epi32(_mm256_slli_epi32(p1, 8), 24);
+	}
+	__m256i c = _mm256_packus_epi32(p0, p1); //0-3,8-11 | 4-7,12-15
+	return _mm256_permute4x64_epi64(c, _MM_SHUFFLE(3, 1, 2, 0));
+}
+
 //Forward DCT8x8 + Quantize + ZigZag
-static VMX_ALWAYS_INLINE void VMX_FDCT_8X8_QUANT_ZIG_256_Inline(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
+template<int SRC>
+static VMX_ALWAYS_INLINE void VMX_FDCT_8X8_QUANT_ZIG_256T(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
 
 	// Load input
-	__m128i iin0 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin1 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin2 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin3 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin4 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin5 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin6 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i iin7 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-
-	__m256i in0 = _mm256_cvtepu8_epi16(iin0);
-	__m256i in1 = _mm256_cvtepu8_epi16(iin1);
-	__m256i in2 = _mm256_cvtepu8_epi16(iin2);
-	__m256i in3 = _mm256_cvtepu8_epi16(iin3);
-	__m256i in4 = _mm256_cvtepu8_epi16(iin4);
-	__m256i in5 = _mm256_cvtepu8_epi16(iin5);
-	__m256i in6 = _mm256_cvtepu8_epi16(iin6);
-	__m256i in7 = _mm256_cvtepu8_epi16(iin7);
+	__m256i in0, in1, in2, in3, in4, in5, in6, in7;
+	if (SRC == VMX_SRC_PLANAR)
+	{
+		//Keep the original load-then-widen order: it schedules better than load+widen per row.
+		__m128i iin0 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin1 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin2 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin3 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin4 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin5 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin6 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		__m128i iin7 = _mm_loadu_si128((__m128i*) & src[0]);
+		src += stride;
+		in0 = _mm256_cvtepu8_epi16(iin0);
+		in1 = _mm256_cvtepu8_epi16(iin1);
+		in2 = _mm256_cvtepu8_epi16(iin2);
+		in3 = _mm256_cvtepu8_epi16(iin3);
+		in4 = _mm256_cvtepu8_epi16(iin4);
+		in5 = _mm256_cvtepu8_epi16(iin5);
+		in6 = _mm256_cvtepu8_epi16(iin6);
+		in7 = _mm256_cvtepu8_epi16(iin7);
+	}
+	else
+	{
+		in0 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in1 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in2 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in3 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in4 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in5 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in6 = VMX_LoadBlockPairRow256<SRC>(src);
+		src += stride;
+		in7 = VMX_LoadBlockPairRow256<SRC>(src);
+	}
 
 	__m256i vadd = _mm256_set1_epi16(addVal);
 	in0 = _mm256_adds_epi16(in0, vadd);
@@ -1781,7 +1834,7 @@ static VMX_ALWAYS_INLINE void VMX_FDCT_8X8_QUANT_ZIG_256_Inline(const BYTE* src,
 //Exported entry points for the kernel tests; the encode plane loops call the
 //always-inline copies so the eight output vectors never round-trip through memory.
 void VMX_FDCT_8X8_QUANT_ZIG_256(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m256i* out0, __m256i* out1, __m256i* out2, __m256i* out3, __m256i* out4, __m256i* out5, __m256i* out6, __m256i* out7) {
-	VMX_FDCT_8X8_QUANT_ZIG_256_Inline(src, stride, matrix, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+	VMX_FDCT_8X8_QUANT_ZIG_256T<VMX_SRC_PLANAR>(src, stride, matrix, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
 
@@ -2406,6 +2459,32 @@ static inline bool VMX_IsFlatPair8(const BYTE* src, int stride)
 	return _mm_testz_si128(x, x) != 0;
 }
 
+//Same check for any source layout (see VMX_SRC_*). On success va/vb are the two blocks' values.
+template<int SRC>
+static inline bool VMX_IsFlatPair(const BYTE* src, int stride, BYTE* va, BYTE* vb)
+{
+	if (SRC == VMX_SRC_PLANAR)
+	{
+		if (!VMX_IsFlatPair8(src, stride)) return false;
+		*va = src[0];
+		*vb = src[8];
+		return true;
+	}
+	__m256i r0 = VMX_LoadBlockPairRow256<SRC>(src);
+	__m256i b = _mm256_shufflelo_epi16(r0, 0);
+	b = _mm256_unpacklo_epi64(b, b); //first sample of each block, in every word of its lane
+	__m256i x = _mm256_xor_si256(r0, b);
+	if (!_mm256_testz_si256(x, x)) return false; //cheap early exit for textured content
+	for (int i = 1; i < 8; i++)
+	{
+		x = _mm256_or_si256(x, _mm256_xor_si256(VMX_LoadBlockPairRow256<SRC>(src + i * stride), b));
+	}
+	if (!_mm256_testz_si256(x, x)) return false;
+	*va = (BYTE)_mm256_extract_epi16(r0, 0);
+	*vb = (BYTE)_mm256_extract_epi16(r0, 8);
+	return true;
+}
+
 //16-bit flat-block shortcut: the 16-bit kernel shifts each sample right by 6 before the transform, so only
 //(value >> 6) matters (0..1023) for both addVal choices. The table is again filled by running the real kernel
 //on a flat pair of (idx << 6), and a block pair is flat when every one of its 8 rows has low 8 samples equal and
@@ -2471,15 +2550,20 @@ static inline bool VMX_IsFlatPair16(const BYTE* src, int stride)
 	return _mm256_testz_si256(x, x) != 0;
 }
 
-void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s)
+// src/srcStride: where the samples come from (a plane, or the packed UYVY slice, see VMX_SRC_*).
+// The block layout and the bitstream are the same for every source.
+template<int SRC>
+static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s, const BYTE* src, int srcStride)
 {
 	VMX_PLANE plane = *pPlane;
 
 	//int width = plane.Size.width;
 	int height = VMX_SLICE_HEIGHT;
 	short dcPred = 0;
-	BYTE* src = plane.Data + s->Offset[plane.Index];
 	int stride = plane.Stride;
+	//Source bytes per 16x8 block pair: 16 planar, 32 for UYVY luma, 64 for UYVY chroma.
+	const int srcStep = SRC == VMX_SRC_PLANAR ? 16 : (SRC == VMX_SRC_UYVY_Y ? 32 : 64);
+	const int srcStrideEff = SRC == VMX_SRC_PLANAR ? stride : srcStride;
 
 	uint32_t numZeros = 0;
 	uint64_t mIndex1 = 0;
@@ -2540,16 +2624,15 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 
 	for (int y = 0; y < height; y += 8)
 	{
+		const BYTE* rowStart = src;
 		for (int x = 0; x < stride; x += 16)
 		{
-
-			if (VMX_IsFlatPair8(src, stride))
+			BYTE va, vb;
+			if (VMX_IsFlatPair<SRC>(src, srcStrideEff, &va, &vb))
 			{
-				BYTE va = src[0];
-				BYTE vb = src[8];
 				if (flat->ok[flatIdx][va] && flat->ok[flatIdx][vb])
 				{
-					src += 16;
+					src += srcStep;
 					dc1 = flat->dc[flatIdx][va];
 					dc1 += dcround;
 					dc1 >>= dcshift;
@@ -2568,8 +2651,8 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 			}
 
 			__m256i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_256_Inline(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			src += 16;
+			VMX_FDCT_8X8_QUANT_ZIG_256T<SRC>(src, srcStrideEff, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			src += srcStep;
 
 			__m256i b0, b2,b4, b6;
 			b0 = _mm256_packs_epi16(a0, a1);  //128A = two rows of first block 128B = two rows of second block
@@ -2695,7 +2778,7 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 				}
 			}
 		}
-		src += (7 * stride);
+		src = rowStart + 8 * srcStrideEff; //the source stride can be wider than one row of blocks (interlaced fields)
 	}
 	if (numZeros) VMX_PUTZERORUN(numZeros);
 	dataAC.StreamPos = sp;
@@ -2709,6 +2792,20 @@ void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 	s->AC = dataAC;
 }
 
+void VMX_EncodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
+{
+	VMX_EncodePlaneInternal256T<VMX_SRC_PLANAR>(instance, pPlane, s, pPlane->Data + s->Offset[pPlane->Index], pPlane->Stride);
+}
+
+// Encodes the Y, U and V planes of one full slice straight from packed UYVY, skipping the
+// copy into the planar buffers. The bitstream is identical to VMX_UYVYToPlanar + VMX_EncodePlaneInternal256.
+// Needs the AVX2 plane geometry (chroma width % 16 == 0, so no padding columns) and a full 16-row slice.
+void VMX_EncodeSliceFromUYVY256(VMX_INSTANCE* instance, VMX_SLICE_SET* s, const BYTE* src, int srcStride)
+{
+	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_Y>(instance, &instance->Planes[0], s, src, srcStride);
+	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_U>(instance, &instance->Planes[1], s, src, srcStride);
+	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_V>(instance, &instance->Planes[2], s, src, srcStride);
+}
 
 void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {

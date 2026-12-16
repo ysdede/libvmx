@@ -1670,6 +1670,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
+				if (VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize)) continue;
 				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1684,15 +1685,18 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
-				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSize);
 				VMX_AToPlanar(instance->ImageDataA + (i * sliceStrideA), instance->ImageStrideA,
 					a.Data + s->Offset[3], a.Stride, s->PixelSize);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				if (!VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize))
+				{
+					VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
+						y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSize);
+					VMX_EncodePlane(instance, &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 				VMX_EncodePlane(instance, &a, s);
 			}
 			break;
@@ -1880,6 +1884,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
+				if (VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced)) continue;
 				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1901,15 +1906,18 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					offset = interlacedOffset;
 					offsetA = interlacedOffsetA;
 				}
-				VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
-					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSizeInterlaced);
 				VMX_AToPlanar(instance->ImageDataA + (i * sliceStrideA) + offsetA, sourceStrideA,
 					a.Data + s->Offset[3], a.Stride, s->PixelSizeInterlaced);
-				VMX_EncodePlane(instance, &y, s);
-				VMX_EncodePlane(instance, &u, s);
-				VMX_EncodePlane(instance, &v, s);
+				if (!VMX_EncodeSliceFromUYVY(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced))
+				{
+					VMX_UYVYToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
+						y.Data + s->Offset[0], y.Stride,
+						u.Data + s->Offset[1], u.Stride,
+						v.Data + s->Offset[2], v.Stride, s->PixelSizeInterlaced);
+					VMX_EncodePlane(instance, &y, s);
+					VMX_EncodePlane(instance, &u, s);
+					VMX_EncodePlane(instance, &v, s);
+				}
 				VMX_EncodePlane(instance, &a, s);
 			}
 			break;
