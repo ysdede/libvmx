@@ -33,6 +33,12 @@
 #endif
 #if defined(X64)
 
+#if defined(_MSC_VER)
+#define VMX_ALWAYS_INLINE __forceinline
+#else
+#define VMX_ALWAYS_INLINE __attribute__((always_inline)) inline
+#endif
+
 static inline uint64_t VMX_CTZ64(uint64_t v)
 {
 #if defined(__GNUC__)
@@ -1799,6 +1805,13 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 void VMX_DecodePlanePreviewInternal(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s)
 {
+#if defined(AVX2)
+	if (instance->avx2)
+	{
+		VMX_DecodePlanePreview256(instance, pPlane, s);
+		return;
+	}
+#endif
 	buffer_t b = 0;
 	buffer_t bc = 0;
 	buffer_t val = 0;
@@ -1958,6 +1971,23 @@ int VMX_EncodeSliceFromUYVY(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src,
 		instance->Planes[2].Stride == instance->Planes[1].Stride)
 	{
 		VMX_EncodeSliceFromUYVY256(instance, s, src, srcStride);
+		return 1;
+	}
+#else
+	(void)instance; (void)s; (void)src; (void)srcStride; (void)size;
+#endif
+	return 0;
+}
+
+int VMX_EncodeSliceFromYUY2(VMX_INSTANCE* instance, VMX_SLICE_SET* s, BYTE* src, int srcStride, VMX_SIZE size)
+{
+#if defined(AVX2)
+	if (instance->avx2 && size.height == VMX_SLICE_HEIGHT &&
+		instance->Planes[0].Stride == size.width &&
+		instance->Planes[1].Stride * 2 == size.width &&
+		instance->Planes[2].Stride == instance->Planes[1].Stride)
+	{
+		VMX_EncodeSliceFromYUY2256(instance, s, src, srcStride);
 		return 1;
 	}
 #else
@@ -2404,7 +2434,7 @@ inline void GetIntFrom2MagSignMinus1V_128(__m128i* input)
 //so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
 //rounding is below the shift), so every NR gives the same result.
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+static VMX_ALWAYS_INLINE void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
 
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
@@ -2501,7 +2531,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* 
 }
 
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+static VMX_ALWAYS_INLINE void VMX_IDCT128_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 	if (2 >= NR) { a2 = _mm_setzero_si128(); a3 = _mm_setzero_si128(); }
 	if (4 >= NR) { a4 = _mm_setzero_si128(); a5 = _mm_setzero_si128(); a6 = _mm_setzero_si128(); a7 = _mm_setzero_si128(); }
 	//load quant
@@ -2857,7 +2887,7 @@ static inline __attribute__((always_inline)) void VMX_IDCT128_Tail(__m128i a0, _
 //so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
 //rounding is below the shift), so every NR gives the same result.
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+static VMX_ALWAYS_INLINE void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
 
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
@@ -2954,7 +2984,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYT
 }
 
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+static VMX_ALWAYS_INLINE void VMX_IDCT128_16_Tail(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 	if (2 >= NR) { a2 = _mm_setzero_si128(); a3 = _mm_setzero_si128(); }
 	if (4 >= NR) { a4 = _mm_setzero_si128(); a5 = _mm_setzero_si128(); a6 = _mm_setzero_si128(); a7 = _mm_setzero_si128(); }
 	//load quant

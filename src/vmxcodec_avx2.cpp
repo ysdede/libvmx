@@ -270,7 +270,7 @@ inline void GetIntFrom2MagSignMinus1V_256(__m256i* input)
 //so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
 //rounding is below the shift), so every NR gives the same result.
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT256_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+static VMX_ALWAYS_INLINE void VMX_IDCT256_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
 
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(short* srca, short* srcb, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
@@ -367,7 +367,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(short* srca, short* srcb, unsigned short* 
 }
 
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT256_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+static VMX_ALWAYS_INLINE void VMX_IDCT256_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 	if (2 >= NR) { a2 = _mm256_setzero_si256(); a3 = _mm256_setzero_si256(); }
 	if (4 >= NR) { a4 = _mm256_setzero_si256(); a5 = _mm256_setzero_si256(); a6 = _mm256_setzero_si256(); a7 = _mm256_setzero_si256(); }
 	//load quant
@@ -1180,7 +1180,7 @@ VMX_AVX512_FN void VMX_ZIG_INVQUANTIZE_IDCT_8X8_512(short* src, unsigned short* 
 //so the compiler drops their work. Zero coefficient rows give zero row outputs (the row
 //rounding is below the shift), so every NR gives the same result.
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
+static VMX_ALWAYS_INLINE void VMX_IDCT256_16_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal);
 
 void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256_16(short* srca, short* srcb, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 
@@ -1277,7 +1277,7 @@ void VMX_ZIG_INVQUANTIZE_IDCT_8X8_256_16(short* srca, short* srcb, unsigned shor
 }
 
 template<int NR>
-static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
+static VMX_ALWAYS_INLINE void VMX_IDCT256_16_Tail(__m256i a0, __m256i a1, __m256i a2, __m256i a3, __m256i a4, __m256i a5, __m256i a6, __m256i a7, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
 	if (2 >= NR) { a2 = _mm256_setzero_si256(); a3 = _mm256_setzero_si256(); }
 	if (4 >= NR) { a4 = _mm256_setzero_si256(); a5 = _mm256_setzero_si256(); a6 = _mm256_setzero_si256(); a7 = _mm256_setzero_si256(); }
 	//load quant
@@ -1683,7 +1683,7 @@ static inline __attribute__((always_inline)) void VMX_IDCT256_16_Tail(__m256i a0
 // PLANAR: a plane, 16 bytes per row. The others read the packed UYVY source directly,
 // so the encoder can skip VMX_UYVYToPlanar: UYVY_Y takes the Y of 16 pixels (32 bytes),
 // UYVY_U / UYVY_V take 16 chroma samples (64 bytes, 32 pixels) per row.
-enum { VMX_SRC_PLANAR = 0, VMX_SRC_UYVY_Y = 1, VMX_SRC_UYVY_U = 2, VMX_SRC_UYVY_V = 3 };
+enum { VMX_SRC_PLANAR = 0, VMX_SRC_UYVY_Y = 1, VMX_SRC_UYVY_U = 2, VMX_SRC_UYVY_V = 3, VMX_SRC_YUY2_Y = 4, VMX_SRC_YUY2_U = 5, VMX_SRC_YUY2_V = 6 };
 
 // One row of a block pair as 16-bit samples: block A in the low lane, block B in the high lane,
 // the same layout _mm256_cvtepu8_epi16 gives for 16 planar bytes.
@@ -1694,6 +1694,8 @@ static inline __m256i VMX_LoadBlockPairRow256(const BYTE* src)
 		return _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)src));
 	if (SRC == VMX_SRC_UYVY_Y) //U Y V Y: Y is the high byte of each 16-bit pair, pixels 0-7 | 8-15 already
 		return _mm256_srli_epi16(_mm256_loadu_si256((const __m256i*)src), 8);
+	if (SRC == VMX_SRC_YUY2_Y) //Y U Y V: Y is the low byte of each 16-bit pair, pixels 0-7 | 8-15 already
+		return _mm256_and_si256(_mm256_loadu_si256((const __m256i*)src), _mm256_set1_epi16(0x00FF));
 	__m256i p0 = _mm256_loadu_si256((const __m256i*)src);        //chroma 0-3 | 4-7, one per dword
 	__m256i p1 = _mm256_loadu_si256((const __m256i*)(src + 32)); //chroma 8-11 | 12-15
 	if (SRC == VMX_SRC_UYVY_U) {
@@ -1701,9 +1703,18 @@ static inline __m256i VMX_LoadBlockPairRow256(const BYTE* src)
 		p0 = _mm256_and_si256(p0, lowByte);
 		p1 = _mm256_and_si256(p1, lowByte);
 	}
-	else {
+	else if (SRC == VMX_SRC_UYVY_V) {
 		p0 = _mm256_srli_epi32(_mm256_slli_epi32(p0, 8), 24);
 		p1 = _mm256_srli_epi32(_mm256_slli_epi32(p1, 8), 24);
+	}
+	else if (SRC == VMX_SRC_YUY2_U) {
+		const __m256i lowByte = _mm256_set1_epi32(0xFF);
+		p0 = _mm256_and_si256(_mm256_srli_epi32(p0, 8), lowByte);
+		p1 = _mm256_and_si256(_mm256_srli_epi32(p1, 8), lowByte);
+	}
+	else { // VMX_SRC_YUY2_V
+		p0 = _mm256_srli_epi32(p0, 24);
+		p1 = _mm256_srli_epi32(p1, 24);
 	}
 	__m256i c = _mm256_packus_epi32(p0, p1); //0-3,8-11 | 4-7,12-15
 	return _mm256_permute4x64_epi64(c, _MM_SHUFFLE(3, 1, 2, 0));
@@ -3006,6 +3017,39 @@ static inline bool VMX_IsFlatPair16(const BYTE* src, int stride)
 static bool VMX_DetectAVX512();
 #endif
 
+#if defined(_MSC_VER)
+#define VMX_ENC_LIKELY(x) (x)
+#else
+#define VMX_ENC_LIKELY(x) __builtin_expect(!!(x), 1)
+#endif
+
+// 4 KiB combined (run < 16, v < 64) AC encode LUT, built once via magic static.
+// Entry layout: (code << 8) | length, where code = (zeroRunCode << valLen) | v (<= 19 bits) and length <= 19.
+struct VMX_AcEncLutTable
+{
+	alignas(64) uint32_t e[16 * 64];
+	VMX_AcEncLutTable()
+	{
+		for (uint32_t run = 0; run < 16u; run++)
+		{
+			GolombZeroCodeLookup zl = GolombZeroCodeLut[run];
+			for (uint32_t v = 0; v < 64u; v++)
+			{
+				uint32_t vl = GolombLengthLut[v];
+				uint32_t c = ((uint32_t)zl.value << vl) | v;
+				uint32_t l = (uint32_t)zl.length + vl;
+				e[(run << 6) | v] = (c << 8) | l;
+			}
+		}
+	}
+};
+
+static inline const uint32_t* VMX_GetAcEncLut()
+{
+	static const VMX_AcEncLutTable tbl;
+	return tbl.e;
+}
+
 // The block layout and the bitstream are the same for every source.
 template<int SRC>
 static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_SLICE_SET* s, const BYTE* src, int srcStride)
@@ -3016,8 +3060,8 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 	int height = VMX_SLICE_HEIGHT;
 	short dcPred = 0;
 	int stride = plane.Stride;
-	//Source bytes per 16x8 block pair: 16 planar, 32 for UYVY luma, 64 for UYVY chroma.
-	const int srcStep = SRC == VMX_SRC_PLANAR ? 16 : (SRC == VMX_SRC_UYVY_Y ? 32 : 64);
+	//Source bytes per 16x8 block pair: 16 planar, 32 for packed 4:2:2 luma, 64 for packed 4:2:2 chroma.
+	const int srcStep = SRC == VMX_SRC_PLANAR ? 16 : ((SRC == VMX_SRC_UYVY_Y || SRC == VMX_SRC_YUY2_Y) ? 32 : 64);
 	const int srcStrideEff = SRC == VMX_SRC_PLANAR ? stride : srcStride;
 
 	uint32_t numZeros = 0;
@@ -3056,27 +3100,42 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 
 	GolombZeroCodeLookup zeroLut;
 
-	//AC bit writer kept as (acc, cnt, sp): the low cnt bits of acc are pending (cnt < 8 after every flush).
-	//Each symbol is one shift/or into acc and one branchless 8-byte store, so the serial dependency per symbol is
-	//shl+or on acc and add+and on cnt (the original MSB-first Temp/BitsLeft writer chains ~8 dependent ops per symbol).
-	//The bytes produced are identical; state is converted back to Temp/BitsLeft for the final flush.
+	const uint32_t* acEncLut = VMX_GetAcEncLut();
+
+	//AC bit writer kept as (acc, cnt, sp): the low cnt bits of acc are pending (0 <= cnt <= 7 after every flush).
+	//Branchless flush handles up to 57 bits at once (cnt + len <= 64, shifts always < 64), eliminating
+	//data-dependent flush branch mispredictions while packing up to 3 AC symbols per 8-byte store.
 	uint64_t acc = (dataAC.BitsLeft < VMX_BITSSIZE) ? (uint64_t)(dataAC.Temp >> dataAC.BitsLeft) : 0;
 	uint32_t cnt = VMX_BITSSIZE - dataAC.BitsLeft;
 	BYTE* sp = dataAC.StreamPos;
-	//cnt can be > 7 only if the caller left more than a byte pending; flush it so the invariant holds.
-	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7; }
+	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64u - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7u; }
 #define VMX_PUTBITS(code, len) { \
-		acc = (acc << (len)) | (uint64_t)(code); \
-		cnt += (len); \
-		uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); \
-		memcpy(sp, &o, 8); \
+		uint32_t _len = (uint32_t)(len); \
+		acc = (acc << _len) | (uint64_t)(code); \
+		cnt += _len; \
+		uint64_t _o = VMX_BUFFERSWAP(acc << (64u - cnt)); \
+		memcpy(sp, &_o, 8); \
 		sp += cnt >> 3; \
-		cnt &= 7; \
+		cnt &= 7u; \
 	}
 #define VMX_PUTZERORUN(n) { \
 		if (n) { \
-			uint32_t zb = 32 - __lzcnt(n); \
-			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+			uint32_t zb = 32u - __lzcnt(n); \
+			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1u)) | (uint64_t)(n), zb + zb); \
+		} \
+	}
+#define VMX_ENC_SYM(r_in, v_in, c_out, l_out) { \
+		uint32_t _r = (uint32_t)(r_in); \
+		uint32_t _v = (uint16_t)(v_in); \
+		if (VMX_ENC_LIKELY((_r < 16u) & (_v < 64u))) { \
+			uint32_t _e = acEncLut[(_r << 6) | _v]; \
+			(c_out) = (uint64_t)(_e >> 8); \
+			(l_out) = _e & 0xFFu; \
+		} else { \
+			GolombZeroCodeLookup _zl = GolombZeroCodeLut[_r]; \
+			uint32_t _vl = GolombLengthLut[_v]; \
+			(c_out) = ((uint64_t)_zl.value << _vl) | (uint64_t)_v; \
+			(l_out) = (uint32_t)_zl.length + _vl; \
 		} \
 	}
 
@@ -3242,39 +3301,100 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 				{
 					if (m)
 					{
-						//First symbol of the half: the zero run carries over from earlier blocks (any length).
+						//First symbol of the half: fuse carried zero run + value (and 2nd symbol when they fit).
 						uint32_t p = (uint32_t)_tzcnt_u64(m);
 						m = _blsr_u64(m);
-						numZeros += p;
-						VMX_PUTZERORUN(numZeros);
-						short v = half[p];
-						VMX_PUTBITS((uint16_t)v, GolombLengthLut[v]);
+						uint32_t run = numZeros + p;
+						uint32_t v = (uint16_t)half[p];
 						uint32_t last = p;
+						uint64_t c1;
+						uint32_t l1;
+						bool fused = true;
+						if (VMX_ENC_LIKELY((run < 16u) & (v < 64u)))
+						{
+							uint32_t e = acEncLut[(run << 6) | v];
+							c1 = e >> 8;
+							l1 = e & 0xFFu;
+						}
+						else
+						{
+							uint32_t zb = 32u - __lzcnt(run);
+							uint32_t rl = zb + zb;
+							uint64_t rc = ((uint64_t)1 << (rl - 1u)) | (uint64_t)run;
+							uint32_t vl = GolombLengthLut[v];
+							if (VMX_ENC_LIKELY(rl + vl <= 57u))
+							{
+								c1 = (rc << vl) | (uint64_t)v;
+								l1 = rl + vl;
+							}
+							else
+							{
+								VMX_PUTBITS(rc, rl);
+								VMX_PUTBITS((uint64_t)v, vl);
+								fused = false;
+								c1 = 0; l1 = 0;
+							}
+						}
+						if (fused)
+						{
+							if (m)
+							{
+								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+								uint64_t c2; uint32_t l2;
+								VMX_ENC_SYM(p2 - last - 1u, half[p2], c2, l2);
+								if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
+								{
+									m = _blsr_u64(m);
+									last = p2;
+									c1 = (c1 << l2) | c2;
+									l1 += l2;
+									if (m && l1 <= 38u)
+									{
+										uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+										uint64_t c3; uint32_t l3;
+										VMX_ENC_SYM(p3 - last - 1u, half[p3], c3, l3);
+										if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+										{
+											m = _blsr_u64(m);
+											last = p3;
+											c1 = (c1 << l3) | c3;
+											l1 += l3;
+										}
+									}
+								}
+							}
+							VMX_PUTBITS(c1, l1);
+						}
 						while (m)
 						{
 							p = (uint32_t)_tzcnt_u64(m);
 							m = _blsr_u64(m);
-							GolombZeroCodeLookup zl = GolombZeroCodeLut[p - last - 1];
+							VMX_ENC_SYM(p - last - 1u, half[p], c1, l1);
 							last = p;
-							v = half[p];
-							uint32_t vl = GolombLengthLut[(uint16_t)v];
-							uint64_t c1 = ((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v;
-							uint32_t l1 = (uint32_t)zl.length + vl;
 							if (m)
 							{
-								//Two symbols per write when they fit: PUTBITS takes up to 57 bits.
 								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
-								GolombZeroCodeLookup zl2 = GolombZeroCodeLut[p2 - last - 1];
-								short v2 = half[p2];
-								uint32_t vl2 = GolombLengthLut[(uint16_t)v2];
-								uint32_t l2 = (uint32_t)zl2.length + vl2;
-								if (l1 + l2 <= 56)
+								uint64_t c2; uint32_t l2;
+								VMX_ENC_SYM(p2 - last - 1u, half[p2], c2, l2);
+								if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
 								{
 									m = _blsr_u64(m);
 									last = p2;
-									uint64_t c2 = ((uint64_t)zl2.value << vl2) | (uint64_t)(uint16_t)v2;
-									VMX_PUTBITS((c1 << l2) | c2, l1 + l2);
-									continue;
+									c1 = (c1 << l2) | c2;
+									l1 += l2;
+									if (m && l1 <= 38u)
+									{
+										uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+										uint64_t c3; uint32_t l3;
+										VMX_ENC_SYM(p3 - last - 1u, half[p3], c3, l3);
+										if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+										{
+											m = _blsr_u64(m);
+											last = p3;
+											c1 = (c1 << l3) | c3;
+											l1 += l3;
+										}
+									}
 								}
 							}
 							VMX_PUTBITS(c1, l1);
@@ -3295,7 +3415,8 @@ static void VMX_EncodePlaneInternal256T(VMX_INSTANCE* instance, VMX_PLANE * pPla
 	if (numZeros) VMX_PUTZERORUN(numZeros);
 	dataAC.StreamPos = sp;
 	dataAC.BitsLeft = VMX_BITSSIZE - cnt;
-	dataAC.Temp = cnt ? (buffer_t)(acc << (64 - cnt)) : 0;
+	dataAC.Temp = cnt ? (buffer_t)(acc << (64u - cnt)) : 0;
+#undef VMX_ENC_SYM
 #undef VMX_PUTBITS
 #undef VMX_PUTZERORUN
 	FlushRemainingBits(dataAC);
@@ -3317,6 +3438,13 @@ void VMX_EncodeSliceFromUYVY256(VMX_INSTANCE* instance, VMX_SLICE_SET* s, const 
 	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_Y>(instance, &instance->Planes[0], s, src, srcStride);
 	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_U>(instance, &instance->Planes[1], s, src, srcStride);
 	VMX_EncodePlaneInternal256T<VMX_SRC_UYVY_V>(instance, &instance->Planes[2], s, src, srcStride);
+}
+
+void VMX_EncodeSliceFromYUY2256(VMX_INSTANCE* instance, VMX_SLICE_SET* s, const BYTE* src, int srcStride)
+{
+	VMX_EncodePlaneInternal256T<VMX_SRC_YUY2_Y>(instance, &instance->Planes[0], s, src, srcStride);
+	VMX_EncodePlaneInternal256T<VMX_SRC_YUY2_U>(instance, &instance->Planes[1], s, src, srcStride);
+	VMX_EncodePlaneInternal256T<VMX_SRC_YUY2_V>(instance, &instance->Planes[2], s, src, srcStride);
 }
 
 void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -3365,27 +3493,40 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	const bool has512 = VMX_DetectAVX512();
 #endif
 
-	//Same AC bit writer as VMX_EncodePlaneInternal256, kept as (acc, cnt, sp): the low cnt bits of acc are pending (cnt < 8 after every flush).
-	//Each symbol is one shift/or into acc and one branchless 8-byte store, so the serial dependency per symbol is
-	//shl+or on acc and add+and on cnt (the original MSB-first Temp/BitsLeft writer chains ~8 dependent ops per symbol).
-	//The bytes produced are identical; state is converted back to Temp/BitsLeft for the final flush.
+	const uint32_t* acEncLut = VMX_GetAcEncLut();
+
+	//Same branchless 2/3-symbol AC bit writer as VMX_EncodePlaneInternal256T.
 	uint64_t acc = (dataAC.BitsLeft < VMX_BITSSIZE) ? (uint64_t)(dataAC.Temp >> dataAC.BitsLeft) : 0;
 	uint32_t cnt = VMX_BITSSIZE - dataAC.BitsLeft;
 	BYTE* sp = dataAC.StreamPos;
-	//cnt can be > 7 only if the caller left more than a byte pending; flush it so the invariant holds.
-	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7; }
+	if (cnt) { uint64_t o = VMX_BUFFERSWAP(acc << (64u - cnt)); memcpy(sp, &o, 8); sp += cnt >> 3; cnt &= 7u; }
 #define VMX_PUTBITS(code, len) { \
-		acc = (acc << (len)) | (uint64_t)(code); \
-		cnt += (len); \
-		uint64_t o = VMX_BUFFERSWAP(acc << (64 - cnt)); \
-		memcpy(sp, &o, 8); \
+		uint32_t _len = (uint32_t)(len); \
+		acc = (acc << _len) | (uint64_t)(code); \
+		cnt += _len; \
+		uint64_t _o = VMX_BUFFERSWAP(acc << (64u - cnt)); \
+		memcpy(sp, &_o, 8); \
 		sp += cnt >> 3; \
-		cnt &= 7; \
+		cnt &= 7u; \
 	}
 #define VMX_PUTZERORUN(n) { \
 		if (n) { \
-			uint32_t zb = 32 - __lzcnt(n); \
-			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1)) | (uint64_t)(n), zb + zb); \
+			uint32_t zb = 32u - __lzcnt(n); \
+			VMX_PUTBITS(((uint64_t)1 << (zb + zb - 1u)) | (uint64_t)(n), zb + zb); \
+		} \
+	}
+#define VMX_ENC_SYM(r_in, v_in, c_out, l_out) { \
+		uint32_t _r = (uint32_t)(r_in); \
+		uint32_t _v = (uint16_t)(v_in); \
+		if (VMX_ENC_LIKELY((_r < 16u) & (_v < 64u))) { \
+			uint32_t _e = acEncLut[(_r << 6) | _v]; \
+			(c_out) = (uint64_t)(_e >> 8); \
+			(l_out) = _e & 0xFFu; \
+		} else { \
+			GolombZeroCodeLookup _zl = GolombZeroCodeLut[_r]; \
+			uint32_t _vl = GolombLengthLut[_v]; \
+			(c_out) = ((uint64_t)_zl.value << _vl) | (uint64_t)_v; \
+			(l_out) = (uint32_t)_zl.length + _vl; \
 		} \
 	}
 
@@ -3559,39 +3700,100 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				{
 					if (m)
 					{
-						//First symbol of the half: the zero run carries over from earlier blocks (any length).
+						//First symbol of the half: fuse carried zero run + value (and 2nd symbol when they fit).
 						uint32_t p = (uint32_t)_tzcnt_u64(m);
 						m = _blsr_u64(m);
-						numZeros += p;
-						VMX_PUTZERORUN(numZeros);
-						short v = half[p];
-						VMX_PUTBITS((uint16_t)v, GolombLengthLut[v]);
+						uint32_t run = numZeros + p;
+						uint32_t v = (uint16_t)half[p];
 						uint32_t last = p;
+						uint64_t c1;
+						uint32_t l1;
+						bool fused = true;
+						if (VMX_ENC_LIKELY((run < 16u) & (v < 64u)))
+						{
+							uint32_t e = acEncLut[(run << 6) | v];
+							c1 = e >> 8;
+							l1 = e & 0xFFu;
+						}
+						else
+						{
+							uint32_t zb = 32u - __lzcnt(run);
+							uint32_t rl = zb + zb;
+							uint64_t rc = ((uint64_t)1 << (rl - 1u)) | (uint64_t)run;
+							uint32_t vl = GolombLengthLut[v];
+							if (VMX_ENC_LIKELY(rl + vl <= 57u))
+							{
+								c1 = (rc << vl) | (uint64_t)v;
+								l1 = rl + vl;
+							}
+							else
+							{
+								VMX_PUTBITS(rc, rl);
+								VMX_PUTBITS((uint64_t)v, vl);
+								fused = false;
+								c1 = 0; l1 = 0;
+							}
+						}
+						if (fused)
+						{
+							if (m)
+							{
+								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
+								uint64_t c2; uint32_t l2;
+								VMX_ENC_SYM(p2 - last - 1u, half[p2], c2, l2);
+								if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
+								{
+									m = _blsr_u64(m);
+									last = p2;
+									c1 = (c1 << l2) | c2;
+									l1 += l2;
+									if (m && l1 <= 38u)
+									{
+										uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+										uint64_t c3; uint32_t l3;
+										VMX_ENC_SYM(p3 - last - 1u, half[p3], c3, l3);
+										if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+										{
+											m = _blsr_u64(m);
+											last = p3;
+											c1 = (c1 << l3) | c3;
+											l1 += l3;
+										}
+									}
+								}
+							}
+							VMX_PUTBITS(c1, l1);
+						}
 						while (m)
 						{
 							p = (uint32_t)_tzcnt_u64(m);
 							m = _blsr_u64(m);
-							GolombZeroCodeLookup zl = GolombZeroCodeLut[p - last - 1];
+							VMX_ENC_SYM(p - last - 1u, half[p], c1, l1);
 							last = p;
-							v = half[p];
-							uint32_t vl = GolombLengthLut[(uint16_t)v];
-							uint64_t c1 = ((uint64_t)zl.value << vl) | (uint64_t)(uint16_t)v;
-							uint32_t l1 = (uint32_t)zl.length + vl;
 							if (m)
 							{
-								//Two symbols per write when they fit: PUTBITS takes up to 57 bits.
 								uint32_t p2 = (uint32_t)_tzcnt_u64(m);
-								GolombZeroCodeLookup zl2 = GolombZeroCodeLut[p2 - last - 1];
-								short v2 = half[p2];
-								uint32_t vl2 = GolombLengthLut[(uint16_t)v2];
-								uint32_t l2 = (uint32_t)zl2.length + vl2;
-								if (l1 + l2 <= 56)
+								uint64_t c2; uint32_t l2;
+								VMX_ENC_SYM(p2 - last - 1u, half[p2], c2, l2);
+								if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
 								{
 									m = _blsr_u64(m);
 									last = p2;
-									uint64_t c2 = ((uint64_t)zl2.value << vl2) | (uint64_t)(uint16_t)v2;
-									VMX_PUTBITS((c1 << l2) | c2, l1 + l2);
-									continue;
+									c1 = (c1 << l2) | c2;
+									l1 += l2;
+									if (m && l1 <= 38u)
+									{
+										uint32_t p3 = (uint32_t)_tzcnt_u64(m);
+										uint64_t c3; uint32_t l3;
+										VMX_ENC_SYM(p3 - last - 1u, half[p3], c3, l3);
+										if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
+										{
+											m = _blsr_u64(m);
+											last = p3;
+											c1 = (c1 << l3) | c3;
+											l1 += l3;
+										}
+									}
 								}
 							}
 							VMX_PUTBITS(c1, l1);
@@ -3612,7 +3814,8 @@ void VMX_EncodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	if (numZeros) VMX_PUTZERORUN(numZeros);
 	dataAC.StreamPos = sp;
 	dataAC.BitsLeft = VMX_BITSSIZE - cnt;
-	dataAC.Temp = cnt ? (buffer_t)(acc << (64 - cnt)) : 0;
+	dataAC.Temp = cnt ? (buffer_t)(acc << (64u - cnt)) : 0;
+#undef VMX_ENC_SYM
 #undef VMX_PUTBITS
 #undef VMX_PUTZERORUN
 	FlushRemainingBits(dataAC);
@@ -3674,547 +3877,703 @@ void VMX_DecodePlaneInternal256(VMX_INSTANCE* instance, VMX_PLANE * pPlane, VMX_
 	RELOADBITS(D); \
 }
 
-struct GolombLookup2 { int8_t value1; int8_t zeros1; int8_t value2; int8_t zeros2; uint8_t length; uint8_t count; int16_t pad; };
-//2-symbol AC decode LUT, generated from GolombLookupLut (see tools/gen_golomb_lut2.cpp). count: 0 = manual decode, 1 or 2 symbols.
+struct GolombLookup2 { uint8_t length; uint8_t advance; uint8_t zeros1; uint8_t flagDelta; int16_t value1; int16_t value2; };
+//2-symbol AC decode LUT, generated from GolombLookupLut (see tools/gen_golomb_lut2.cpp). length: 0 = manual decode.
 alignas(64) static const GolombLookup2 GolombLookup2Lut[] = {
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{-16,1,0,0,11,1,0},{-16,1,0,0,11,1,0},{16,1,0,0,11,1,0},{16,1,0,0,11,1,0},{-17,1,0,0,11,1,0},{-17,1,0,0,11,1,0},{17,1,0,0,11,1,0},{17,1,0,0,11,1,0},
-{-18,1,0,0,11,1,0},{-18,1,0,0,11,1,0},{18,1,0,0,11,1,0},{18,1,0,0,11,1,0},{-19,1,0,0,11,1,0},{-19,1,0,0,11,1,0},{19,1,0,0,11,1,0},{19,1,0,0,11,1,0},
-{-20,1,0,0,11,1,0},{-20,1,0,0,11,1,0},{20,1,0,0,11,1,0},{20,1,0,0,11,1,0},{-21,1,0,0,11,1,0},{-21,1,0,0,11,1,0},{21,1,0,0,11,1,0},{21,1,0,0,11,1,0},
-{-22,1,0,0,11,1,0},{-22,1,0,0,11,1,0},{22,1,0,0,11,1,0},{22,1,0,0,11,1,0},{-23,1,0,0,11,1,0},{-23,1,0,0,11,1,0},{23,1,0,0,11,1,0},{23,1,0,0,11,1,0},
-{-24,1,0,0,11,1,0},{-24,1,0,0,11,1,0},{24,1,0,0,11,1,0},{24,1,0,0,11,1,0},{-25,1,0,0,11,1,0},{-25,1,0,0,11,1,0},{25,1,0,0,11,1,0},{25,1,0,0,11,1,0},
-{-26,1,0,0,11,1,0},{-26,1,0,0,11,1,0},{26,1,0,0,11,1,0},{26,1,0,0,11,1,0},{-27,1,0,0,11,1,0},{-27,1,0,0,11,1,0},{27,1,0,0,11,1,0},{27,1,0,0,11,1,0},
-{-28,1,0,0,11,1,0},{-28,1,0,0,11,1,0},{28,1,0,0,11,1,0},{28,1,0,0,11,1,0},{-29,1,0,0,11,1,0},{-29,1,0,0,11,1,0},{29,1,0,0,11,1,0},{29,1,0,0,11,1,0},
-{-30,1,0,0,11,1,0},{-30,1,0,0,11,1,0},{30,1,0,0,11,1,0},{30,1,0,0,11,1,0},{-31,1,0,0,11,1,0},{-31,1,0,0,11,1,0},{31,1,0,0,11,1,0},{31,1,0,0,11,1,0},
-{-8,1,0,0,9,1,0},{-8,1,0,0,9,1,0},{-8,1,0,0,9,1,0},{-8,1,0,0,9,1,0},{-8,1,0,0,9,1,0},{-8,1,0,0,9,1,0},{-8,2,0,0,11,1,0},{-8,2,0,0,11,1,0},
-{8,1,0,0,9,1,0},{8,1,0,0,9,1,0},{8,1,0,0,9,1,0},{8,1,0,0,9,1,0},{8,1,0,0,9,1,0},{8,1,0,0,9,1,0},{8,2,0,0,11,1,0},{8,2,0,0,11,1,0},
-{-9,1,0,0,9,1,0},{-9,1,0,0,9,1,0},{-9,1,0,0,9,1,0},{-9,1,0,0,9,1,0},{-9,1,0,0,9,1,0},{-9,1,0,0,9,1,0},{-9,2,0,0,11,1,0},{-9,2,0,0,11,1,0},
-{9,1,0,0,9,1,0},{9,1,0,0,9,1,0},{9,1,0,0,9,1,0},{9,1,0,0,9,1,0},{9,1,0,0,9,1,0},{9,1,0,0,9,1,0},{9,2,0,0,11,1,0},{9,2,0,0,11,1,0},
-{-10,1,0,0,9,1,0},{-10,1,0,0,9,1,0},{-10,1,0,0,9,1,0},{-10,1,0,0,9,1,0},{-10,1,0,0,9,1,0},{-10,1,0,0,9,1,0},{-10,2,0,0,11,1,0},{-10,2,0,0,11,1,0},
-{10,1,0,0,9,1,0},{10,1,0,0,9,1,0},{10,1,0,0,9,1,0},{10,1,0,0,9,1,0},{10,1,0,0,9,1,0},{10,1,0,0,9,1,0},{10,2,0,0,11,1,0},{10,2,0,0,11,1,0},
-{-11,1,0,0,9,1,0},{-11,1,0,0,9,1,0},{-11,1,0,0,9,1,0},{-11,1,0,0,9,1,0},{-11,1,0,0,9,1,0},{-11,1,0,0,9,1,0},{-11,2,0,0,11,1,0},{-11,2,0,0,11,1,0},
-{11,1,0,0,9,1,0},{11,1,0,0,9,1,0},{11,1,0,0,9,1,0},{11,1,0,0,9,1,0},{11,1,0,0,9,1,0},{11,1,0,0,9,1,0},{11,2,0,0,11,1,0},{11,2,0,0,11,1,0},
-{-12,1,0,0,9,1,0},{-12,1,0,0,9,1,0},{-12,1,0,0,9,1,0},{-12,1,0,0,9,1,0},{-12,1,0,0,9,1,0},{-12,1,0,0,9,1,0},{-12,2,0,0,11,1,0},{-12,2,0,0,11,1,0},
-{12,1,0,0,9,1,0},{12,1,0,0,9,1,0},{12,1,0,0,9,1,0},{12,1,0,0,9,1,0},{12,1,0,0,9,1,0},{12,1,0,0,9,1,0},{12,2,0,0,11,1,0},{12,2,0,0,11,1,0},
-{-13,1,0,0,9,1,0},{-13,1,0,0,9,1,0},{-13,1,0,0,9,1,0},{-13,1,0,0,9,1,0},{-13,1,0,0,9,1,0},{-13,1,0,0,9,1,0},{-13,2,0,0,11,1,0},{-13,2,0,0,11,1,0},
-{13,1,0,0,9,1,0},{13,1,0,0,9,1,0},{13,1,0,0,9,1,0},{13,1,0,0,9,1,0},{13,1,0,0,9,1,0},{13,1,0,0,9,1,0},{13,2,0,0,11,1,0},{13,2,0,0,11,1,0},
-{-14,1,0,0,9,1,0},{-14,1,0,0,9,1,0},{-14,1,0,0,9,1,0},{-14,1,0,0,9,1,0},{-14,1,0,0,9,1,0},{-14,1,0,0,9,1,0},{-14,2,0,0,11,1,0},{-14,2,0,0,11,1,0},
-{14,1,0,0,9,1,0},{14,1,0,0,9,1,0},{14,1,0,0,9,1,0},{14,1,0,0,9,1,0},{14,1,0,0,9,1,0},{14,1,0,0,9,1,0},{14,2,0,0,11,1,0},{14,2,0,0,11,1,0},
-{-15,1,0,0,9,1,0},{-15,1,0,0,9,1,0},{-15,1,0,0,9,1,0},{-15,1,0,0,9,1,0},{-15,1,0,0,9,1,0},{-15,1,0,0,9,1,0},{-15,2,0,0,11,1,0},{-15,2,0,0,11,1,0},
-{15,1,0,0,9,1,0},{15,1,0,0,9,1,0},{15,1,0,0,9,1,0},{15,1,0,0,9,1,0},{15,1,0,0,9,1,0},{15,1,0,0,9,1,0},{15,2,0,0,11,1,0},{15,2,0,0,11,1,0},
-{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},
-{-4,1,-1,1,10,2,0},{-4,1,-1,1,10,2,0},{-4,1,0,0,7,1,0},{-4,1,-1,2,12,2,0},{-4,1,1,1,10,2,0},{-4,1,1,1,10,2,0},{-4,1,0,0,7,1,0},{-4,1,1,2,12,2,0},
-{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,1,0,0,7,1,0},{-4,3,0,0,11,1,0},{-4,3,0,0,11,1,0},{-4,4,0,0,11,1,0},{-4,4,0,0,11,1,0},
-{-4,2,0,0,9,1,0},{-4,2,0,0,9,1,0},{-4,2,0,0,9,1,0},{-4,2,0,0,9,1,0},{-4,2,0,0,9,1,0},{-4,2,0,0,9,1,0},{-4,2,0,1,11,2,0},{-4,2,0,0,9,1,0},
-{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},
-{4,1,-1,1,10,2,0},{4,1,-1,1,10,2,0},{4,1,0,0,7,1,0},{4,1,-1,2,12,2,0},{4,1,1,1,10,2,0},{4,1,1,1,10,2,0},{4,1,0,0,7,1,0},{4,1,1,2,12,2,0},
-{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,1,0,0,7,1,0},{4,3,0,0,11,1,0},{4,3,0,0,11,1,0},{4,4,0,0,11,1,0},{4,4,0,0,11,1,0},
-{4,2,0,0,9,1,0},{4,2,0,0,9,1,0},{4,2,0,0,9,1,0},{4,2,0,0,9,1,0},{4,2,0,0,9,1,0},{4,2,0,0,9,1,0},{4,2,0,1,11,2,0},{4,2,0,0,9,1,0},
-{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},
-{-5,1,-1,1,10,2,0},{-5,1,-1,1,10,2,0},{-5,1,0,0,7,1,0},{-5,1,-1,2,12,2,0},{-5,1,1,1,10,2,0},{-5,1,1,1,10,2,0},{-5,1,0,0,7,1,0},{-5,1,1,2,12,2,0},
-{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,1,0,0,7,1,0},{-5,3,0,0,11,1,0},{-5,3,0,0,11,1,0},{-5,4,0,0,11,1,0},{-5,4,0,0,11,1,0},
-{-5,2,0,0,9,1,0},{-5,2,0,0,9,1,0},{-5,2,0,0,9,1,0},{-5,2,0,0,9,1,0},{-5,2,0,0,9,1,0},{-5,2,0,0,9,1,0},{-5,2,0,1,11,2,0},{-5,2,0,0,9,1,0},
-{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},
-{5,1,-1,1,10,2,0},{5,1,-1,1,10,2,0},{5,1,0,0,7,1,0},{5,1,-1,2,12,2,0},{5,1,1,1,10,2,0},{5,1,1,1,10,2,0},{5,1,0,0,7,1,0},{5,1,1,2,12,2,0},
-{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,1,0,0,7,1,0},{5,3,0,0,11,1,0},{5,3,0,0,11,1,0},{5,4,0,0,11,1,0},{5,4,0,0,11,1,0},
-{5,2,0,0,9,1,0},{5,2,0,0,9,1,0},{5,2,0,0,9,1,0},{5,2,0,0,9,1,0},{5,2,0,0,9,1,0},{5,2,0,0,9,1,0},{5,2,0,1,11,2,0},{5,2,0,0,9,1,0},
-{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},
-{-6,1,-1,1,10,2,0},{-6,1,-1,1,10,2,0},{-6,1,0,0,7,1,0},{-6,1,-1,2,12,2,0},{-6,1,1,1,10,2,0},{-6,1,1,1,10,2,0},{-6,1,0,0,7,1,0},{-6,1,1,2,12,2,0},
-{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,1,0,0,7,1,0},{-6,3,0,0,11,1,0},{-6,3,0,0,11,1,0},{-6,4,0,0,11,1,0},{-6,4,0,0,11,1,0},
-{-6,2,0,0,9,1,0},{-6,2,0,0,9,1,0},{-6,2,0,0,9,1,0},{-6,2,0,0,9,1,0},{-6,2,0,0,9,1,0},{-6,2,0,0,9,1,0},{-6,2,0,1,11,2,0},{-6,2,0,0,9,1,0},
-{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},
-{6,1,-1,1,10,2,0},{6,1,-1,1,10,2,0},{6,1,0,0,7,1,0},{6,1,-1,2,12,2,0},{6,1,1,1,10,2,0},{6,1,1,1,10,2,0},{6,1,0,0,7,1,0},{6,1,1,2,12,2,0},
-{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,1,0,0,7,1,0},{6,3,0,0,11,1,0},{6,3,0,0,11,1,0},{6,4,0,0,11,1,0},{6,4,0,0,11,1,0},
-{6,2,0,0,9,1,0},{6,2,0,0,9,1,0},{6,2,0,0,9,1,0},{6,2,0,0,9,1,0},{6,2,0,0,9,1,0},{6,2,0,0,9,1,0},{6,2,0,1,11,2,0},{6,2,0,0,9,1,0},
-{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},
-{-7,1,-1,1,10,2,0},{-7,1,-1,1,10,2,0},{-7,1,0,0,7,1,0},{-7,1,-1,2,12,2,0},{-7,1,1,1,10,2,0},{-7,1,1,1,10,2,0},{-7,1,0,0,7,1,0},{-7,1,1,2,12,2,0},
-{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,1,0,0,7,1,0},{-7,3,0,0,11,1,0},{-7,3,0,0,11,1,0},{-7,4,0,0,11,1,0},{-7,4,0,0,11,1,0},
-{-7,2,0,0,9,1,0},{-7,2,0,0,9,1,0},{-7,2,0,0,9,1,0},{-7,2,0,0,9,1,0},{-7,2,0,0,9,1,0},{-7,2,0,0,9,1,0},{-7,2,0,1,11,2,0},{-7,2,0,0,9,1,0},
-{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},
-{7,1,-1,1,10,2,0},{7,1,-1,1,10,2,0},{7,1,0,0,7,1,0},{7,1,-1,2,12,2,0},{7,1,1,1,10,2,0},{7,1,1,1,10,2,0},{7,1,0,0,7,1,0},{7,1,1,2,12,2,0},
-{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,1,0,0,7,1,0},{7,3,0,0,11,1,0},{7,3,0,0,11,1,0},{7,4,0,0,11,1,0},{7,4,0,0,11,1,0},
-{7,2,0,0,9,1,0},{7,2,0,0,9,1,0},{7,2,0,0,9,1,0},{7,2,0,0,9,1,0},{7,2,0,0,9,1,0},{7,2,0,0,9,1,0},{7,2,0,1,11,2,0},{7,2,0,0,9,1,0},
-{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},
-{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},
-{-2,1,-2,1,10,2,0},{-2,1,-2,1,10,2,0},{-2,1,0,0,5,1,0},{-2,1,-2,2,12,2,0},{-2,1,2,1,10,2,0},{-2,1,2,1,10,2,0},{-2,1,0,0,5,1,0},{-2,1,2,2,12,2,0},
-{-2,1,-3,1,10,2,0},{-2,1,-3,1,10,2,0},{-2,1,0,0,5,1,0},{-2,1,-3,2,12,2,0},{-2,1,3,1,10,2,0},{-2,1,3,1,10,2,0},{-2,1,0,0,5,1,0},{-2,1,3,2,12,2,0},
-{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},{-2,1,-1,1,8,2,0},
-{-2,1,-1,1,8,2,0},{-2,1,0,0,5,1,0},{-2,1,-1,3,12,2,0},{-2,1,-1,4,12,2,0},{-2,1,-1,2,10,2,0},{-2,1,-1,2,10,2,0},{-2,1,-1,2,10,2,0},{-2,1,-1,2,10,2,0},
-{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},{-2,1,1,1,8,2,0},
-{-2,1,1,1,8,2,0},{-2,1,0,0,5,1,0},{-2,1,1,3,12,2,0},{-2,1,1,4,12,2,0},{-2,1,1,2,10,2,0},{-2,1,1,2,10,2,0},{-2,1,1,2,10,2,0},{-2,1,1,2,10,2,0},
-{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},{-2,1,0,0,5,1,0},
-{-2,5,0,0,11,1,0},{-2,5,0,0,11,1,0},{-2,6,0,0,11,1,0},{-2,6,0,0,11,1,0},{-2,7,0,0,11,1,0},{-2,7,0,0,11,1,0},{-2,8,0,0,11,1,0},{-2,8,0,0,11,1,0},
-{-2,3,0,0,9,1,0},{-2,3,0,0,9,1,0},{-2,3,0,0,9,1,0},{-2,3,0,0,9,1,0},{-2,3,0,0,9,1,0},{-2,3,0,0,9,1,0},{-2,3,0,1,11,2,0},{-2,3,0,0,9,1,0},
-{-2,4,0,0,9,1,0},{-2,4,0,0,9,1,0},{-2,4,0,0,9,1,0},{-2,4,0,0,9,1,0},{-2,4,0,0,9,1,0},{-2,4,0,0,9,1,0},{-2,4,0,1,11,2,0},{-2,4,0,0,9,1,0},
-{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},
-{-2,2,-1,1,10,2,0},{-2,2,-1,1,10,2,0},{-2,2,0,0,7,1,0},{-2,2,-1,2,12,2,0},{-2,2,1,1,10,2,0},{-2,2,1,1,10,2,0},{-2,2,0,0,7,1,0},{-2,2,1,2,12,2,0},
-{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,0,7,1,0},{-2,2,0,2,11,2,0},{-2,2,0,2,11,2,0},{-2,2,0,3,11,2,0},{-2,2,0,3,11,2,0},
-{-2,2,0,1,9,2,0},{-2,2,0,1,9,2,0},{-2,2,0,1,9,2,0},{-2,2,0,1,9,2,0},{-2,2,0,1,9,2,0},{-2,2,0,1,9,2,0},{-2,2,0,2,11,2,0},{-2,2,0,0,7,1,0},
-{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},
-{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},
-{2,1,-2,1,10,2,0},{2,1,-2,1,10,2,0},{2,1,0,0,5,1,0},{2,1,-2,2,12,2,0},{2,1,2,1,10,2,0},{2,1,2,1,10,2,0},{2,1,0,0,5,1,0},{2,1,2,2,12,2,0},
-{2,1,-3,1,10,2,0},{2,1,-3,1,10,2,0},{2,1,0,0,5,1,0},{2,1,-3,2,12,2,0},{2,1,3,1,10,2,0},{2,1,3,1,10,2,0},{2,1,0,0,5,1,0},{2,1,3,2,12,2,0},
-{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},{2,1,-1,1,8,2,0},
-{2,1,-1,1,8,2,0},{2,1,0,0,5,1,0},{2,1,-1,3,12,2,0},{2,1,-1,4,12,2,0},{2,1,-1,2,10,2,0},{2,1,-1,2,10,2,0},{2,1,-1,2,10,2,0},{2,1,-1,2,10,2,0},
-{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},{2,1,1,1,8,2,0},
-{2,1,1,1,8,2,0},{2,1,0,0,5,1,0},{2,1,1,3,12,2,0},{2,1,1,4,12,2,0},{2,1,1,2,10,2,0},{2,1,1,2,10,2,0},{2,1,1,2,10,2,0},{2,1,1,2,10,2,0},
-{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},{2,1,0,0,5,1,0},
-{2,5,0,0,11,1,0},{2,5,0,0,11,1,0},{2,6,0,0,11,1,0},{2,6,0,0,11,1,0},{2,7,0,0,11,1,0},{2,7,0,0,11,1,0},{2,8,0,0,11,1,0},{2,8,0,0,11,1,0},
-{2,3,0,0,9,1,0},{2,3,0,0,9,1,0},{2,3,0,0,9,1,0},{2,3,0,0,9,1,0},{2,3,0,0,9,1,0},{2,3,0,0,9,1,0},{2,3,0,1,11,2,0},{2,3,0,0,9,1,0},
-{2,4,0,0,9,1,0},{2,4,0,0,9,1,0},{2,4,0,0,9,1,0},{2,4,0,0,9,1,0},{2,4,0,0,9,1,0},{2,4,0,0,9,1,0},{2,4,0,1,11,2,0},{2,4,0,0,9,1,0},
-{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},
-{2,2,-1,1,10,2,0},{2,2,-1,1,10,2,0},{2,2,0,0,7,1,0},{2,2,-1,2,12,2,0},{2,2,1,1,10,2,0},{2,2,1,1,10,2,0},{2,2,0,0,7,1,0},{2,2,1,2,12,2,0},
-{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,0,7,1,0},{2,2,0,2,11,2,0},{2,2,0,2,11,2,0},{2,2,0,3,11,2,0},{2,2,0,3,11,2,0},
-{2,2,0,1,9,2,0},{2,2,0,1,9,2,0},{2,2,0,1,9,2,0},{2,2,0,1,9,2,0},{2,2,0,1,9,2,0},{2,2,0,1,9,2,0},{2,2,0,2,11,2,0},{2,2,0,0,7,1,0},
-{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},
-{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},
-{-3,1,-2,1,10,2,0},{-3,1,-2,1,10,2,0},{-3,1,0,0,5,1,0},{-3,1,-2,2,12,2,0},{-3,1,2,1,10,2,0},{-3,1,2,1,10,2,0},{-3,1,0,0,5,1,0},{-3,1,2,2,12,2,0},
-{-3,1,-3,1,10,2,0},{-3,1,-3,1,10,2,0},{-3,1,0,0,5,1,0},{-3,1,-3,2,12,2,0},{-3,1,3,1,10,2,0},{-3,1,3,1,10,2,0},{-3,1,0,0,5,1,0},{-3,1,3,2,12,2,0},
-{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},{-3,1,-1,1,8,2,0},
-{-3,1,-1,1,8,2,0},{-3,1,0,0,5,1,0},{-3,1,-1,3,12,2,0},{-3,1,-1,4,12,2,0},{-3,1,-1,2,10,2,0},{-3,1,-1,2,10,2,0},{-3,1,-1,2,10,2,0},{-3,1,-1,2,10,2,0},
-{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},{-3,1,1,1,8,2,0},
-{-3,1,1,1,8,2,0},{-3,1,0,0,5,1,0},{-3,1,1,3,12,2,0},{-3,1,1,4,12,2,0},{-3,1,1,2,10,2,0},{-3,1,1,2,10,2,0},{-3,1,1,2,10,2,0},{-3,1,1,2,10,2,0},
-{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},{-3,1,0,0,5,1,0},
-{-3,5,0,0,11,1,0},{-3,5,0,0,11,1,0},{-3,6,0,0,11,1,0},{-3,6,0,0,11,1,0},{-3,7,0,0,11,1,0},{-3,7,0,0,11,1,0},{-3,8,0,0,11,1,0},{-3,8,0,0,11,1,0},
-{-3,3,0,0,9,1,0},{-3,3,0,0,9,1,0},{-3,3,0,0,9,1,0},{-3,3,0,0,9,1,0},{-3,3,0,0,9,1,0},{-3,3,0,0,9,1,0},{-3,3,0,1,11,2,0},{-3,3,0,0,9,1,0},
-{-3,4,0,0,9,1,0},{-3,4,0,0,9,1,0},{-3,4,0,0,9,1,0},{-3,4,0,0,9,1,0},{-3,4,0,0,9,1,0},{-3,4,0,0,9,1,0},{-3,4,0,1,11,2,0},{-3,4,0,0,9,1,0},
-{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},
-{-3,2,-1,1,10,2,0},{-3,2,-1,1,10,2,0},{-3,2,0,0,7,1,0},{-3,2,-1,2,12,2,0},{-3,2,1,1,10,2,0},{-3,2,1,1,10,2,0},{-3,2,0,0,7,1,0},{-3,2,1,2,12,2,0},
-{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,0,7,1,0},{-3,2,0,2,11,2,0},{-3,2,0,2,11,2,0},{-3,2,0,3,11,2,0},{-3,2,0,3,11,2,0},
-{-3,2,0,1,9,2,0},{-3,2,0,1,9,2,0},{-3,2,0,1,9,2,0},{-3,2,0,1,9,2,0},{-3,2,0,1,9,2,0},{-3,2,0,1,9,2,0},{-3,2,0,2,11,2,0},{-3,2,0,0,7,1,0},
-{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},
-{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},
-{3,1,-2,1,10,2,0},{3,1,-2,1,10,2,0},{3,1,0,0,5,1,0},{3,1,-2,2,12,2,0},{3,1,2,1,10,2,0},{3,1,2,1,10,2,0},{3,1,0,0,5,1,0},{3,1,2,2,12,2,0},
-{3,1,-3,1,10,2,0},{3,1,-3,1,10,2,0},{3,1,0,0,5,1,0},{3,1,-3,2,12,2,0},{3,1,3,1,10,2,0},{3,1,3,1,10,2,0},{3,1,0,0,5,1,0},{3,1,3,2,12,2,0},
-{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},{3,1,-1,1,8,2,0},
-{3,1,-1,1,8,2,0},{3,1,0,0,5,1,0},{3,1,-1,3,12,2,0},{3,1,-1,4,12,2,0},{3,1,-1,2,10,2,0},{3,1,-1,2,10,2,0},{3,1,-1,2,10,2,0},{3,1,-1,2,10,2,0},
-{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},{3,1,1,1,8,2,0},
-{3,1,1,1,8,2,0},{3,1,0,0,5,1,0},{3,1,1,3,12,2,0},{3,1,1,4,12,2,0},{3,1,1,2,10,2,0},{3,1,1,2,10,2,0},{3,1,1,2,10,2,0},{3,1,1,2,10,2,0},
-{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},{3,1,0,0,5,1,0},
-{3,5,0,0,11,1,0},{3,5,0,0,11,1,0},{3,6,0,0,11,1,0},{3,6,0,0,11,1,0},{3,7,0,0,11,1,0},{3,7,0,0,11,1,0},{3,8,0,0,11,1,0},{3,8,0,0,11,1,0},
-{3,3,0,0,9,1,0},{3,3,0,0,9,1,0},{3,3,0,0,9,1,0},{3,3,0,0,9,1,0},{3,3,0,0,9,1,0},{3,3,0,0,9,1,0},{3,3,0,1,11,2,0},{3,3,0,0,9,1,0},
-{3,4,0,0,9,1,0},{3,4,0,0,9,1,0},{3,4,0,0,9,1,0},{3,4,0,0,9,1,0},{3,4,0,0,9,1,0},{3,4,0,0,9,1,0},{3,4,0,1,11,2,0},{3,4,0,0,9,1,0},
-{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},
-{3,2,-1,1,10,2,0},{3,2,-1,1,10,2,0},{3,2,0,0,7,1,0},{3,2,-1,2,12,2,0},{3,2,1,1,10,2,0},{3,2,1,1,10,2,0},{3,2,0,0,7,1,0},{3,2,1,2,12,2,0},
-{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,0,7,1,0},{3,2,0,2,11,2,0},{3,2,0,2,11,2,0},{3,2,0,3,11,2,0},{3,2,0,3,11,2,0},
-{3,2,0,1,9,2,0},{3,2,0,1,9,2,0},{3,2,0,1,9,2,0},{3,2,0,1,9,2,0},{3,2,0,1,9,2,0},{3,2,0,1,9,2,0},{3,2,0,2,11,2,0},{3,2,0,0,7,1,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,-4,1,10,2,0},{-1,1,-4,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,-4,2,12,2,0},{-1,1,4,1,10,2,0},{-1,1,4,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,4,2,12,2,0},
-{-1,1,-5,1,10,2,0},{-1,1,-5,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,-5,2,12,2,0},{-1,1,5,1,10,2,0},{-1,1,5,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,5,2,12,2,0},
-{-1,1,-6,1,10,2,0},{-1,1,-6,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,-6,2,12,2,0},{-1,1,6,1,10,2,0},{-1,1,6,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,6,2,12,2,0},
-{-1,1,-7,1,10,2,0},{-1,1,-7,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,-7,2,12,2,0},{-1,1,7,1,10,2,0},{-1,1,7,1,10,2,0},{-1,1,0,0,3,1,0},{-1,1,7,2,12,2,0},
-{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},{-1,1,-2,1,8,2,0},
-{-1,1,-2,1,8,2,0},{-1,1,0,0,3,1,0},{-1,1,-2,3,12,2,0},{-1,1,-2,4,12,2,0},{-1,1,-2,2,10,2,0},{-1,1,-2,2,10,2,0},{-1,1,-2,2,10,2,0},{-1,1,-2,2,10,2,0},
-{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},{-1,1,2,1,8,2,0},
-{-1,1,2,1,8,2,0},{-1,1,0,0,3,1,0},{-1,1,2,3,12,2,0},{-1,1,2,4,12,2,0},{-1,1,2,2,10,2,0},{-1,1,2,2,10,2,0},{-1,1,2,2,10,2,0},{-1,1,2,2,10,2,0},
-{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},{-1,1,-3,1,8,2,0},
-{-1,1,-3,1,8,2,0},{-1,1,0,0,3,1,0},{-1,1,-3,3,12,2,0},{-1,1,-3,4,12,2,0},{-1,1,-3,2,10,2,0},{-1,1,-3,2,10,2,0},{-1,1,-3,2,10,2,0},{-1,1,-3,2,10,2,0},
-{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},{-1,1,3,1,8,2,0},
-{-1,1,3,1,8,2,0},{-1,1,0,0,3,1,0},{-1,1,3,3,12,2,0},{-1,1,3,4,12,2,0},{-1,1,3,2,10,2,0},{-1,1,3,2,10,2,0},{-1,1,3,2,10,2,0},{-1,1,3,2,10,2,0},
-{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},
-{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},
-{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},
-{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},
-{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,1,6,2,0},{-1,1,-1,5,12,2,0},{-1,1,-1,6,12,2,0},{-1,1,-1,7,12,2,0},{-1,1,-1,8,12,2,0},
-{-1,1,-1,3,10,2,0},{-1,1,-1,3,10,2,0},{-1,1,-1,3,10,2,0},{-1,1,-1,3,10,2,0},{-1,1,-1,4,10,2,0},{-1,1,-1,4,10,2,0},{-1,1,-1,4,10,2,0},{-1,1,-1,4,10,2,0},
-{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},
-{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},{-1,1,-1,2,8,2,0},
-{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},
-{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},
-{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},
-{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},
-{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,1,6,2,0},{-1,1,1,5,12,2,0},{-1,1,1,6,12,2,0},{-1,1,1,7,12,2,0},{-1,1,1,8,12,2,0},
-{-1,1,1,3,10,2,0},{-1,1,1,3,10,2,0},{-1,1,1,3,10,2,0},{-1,1,1,3,10,2,0},{-1,1,1,4,10,2,0},{-1,1,1,4,10,2,0},{-1,1,1,4,10,2,0},{-1,1,1,4,10,2,0},
-{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},
-{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},{-1,1,1,2,8,2,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},{-1,1,0,0,3,1,0},
-{-1,1,0,8,11,2,0},{-1,1,0,8,11,2,0},{-1,1,0,9,11,2,0},{-1,1,0,9,11,2,0},{-1,1,0,10,11,2,0},{-1,1,0,10,11,2,0},{-1,1,0,11,11,2,0},{-1,1,0,11,11,2,0},
-{-1,1,0,12,11,2,0},{-1,1,0,12,11,2,0},{-1,1,0,13,11,2,0},{-1,1,0,13,11,2,0},{-1,1,0,14,11,2,0},{-1,1,0,14,11,2,0},{-1,1,0,15,11,2,0},{-1,1,0,15,11,2,0},
-{-1,5,0,0,9,1,0},{-1,5,0,0,9,1,0},{-1,5,0,0,9,1,0},{-1,5,0,0,9,1,0},{-1,5,0,0,9,1,0},{-1,5,0,0,9,1,0},{-1,5,0,1,11,2,0},{-1,5,0,0,9,1,0},
-{-1,6,0,0,9,1,0},{-1,6,0,0,9,1,0},{-1,6,0,0,9,1,0},{-1,6,0,0,9,1,0},{-1,6,0,0,9,1,0},{-1,6,0,0,9,1,0},{-1,6,0,1,11,2,0},{-1,6,0,0,9,1,0},
-{-1,7,0,0,9,1,0},{-1,7,0,0,9,1,0},{-1,7,0,0,9,1,0},{-1,7,0,0,9,1,0},{-1,7,0,0,9,1,0},{-1,7,0,0,9,1,0},{-1,7,0,1,11,2,0},{-1,7,0,0,9,1,0},
-{-1,8,0,0,9,1,0},{-1,8,0,0,9,1,0},{-1,8,0,0,9,1,0},{-1,8,0,0,9,1,0},{-1,8,0,0,9,1,0},{-1,8,0,0,9,1,0},{-1,8,0,1,11,2,0},{-1,8,0,0,9,1,0},
-{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},
-{-1,3,-1,1,10,2,0},{-1,3,-1,1,10,2,0},{-1,3,0,0,7,1,0},{-1,3,-1,2,12,2,0},{-1,3,1,1,10,2,0},{-1,3,1,1,10,2,0},{-1,3,0,0,7,1,0},{-1,3,1,2,12,2,0},
-{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,0,7,1,0},{-1,3,0,2,11,2,0},{-1,3,0,2,11,2,0},{-1,3,0,3,11,2,0},{-1,3,0,3,11,2,0},
-{-1,3,0,1,9,2,0},{-1,3,0,1,9,2,0},{-1,3,0,1,9,2,0},{-1,3,0,1,9,2,0},{-1,3,0,1,9,2,0},{-1,3,0,1,9,2,0},{-1,3,0,2,11,2,0},{-1,3,0,0,7,1,0},
-{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},
-{-1,4,-1,1,10,2,0},{-1,4,-1,1,10,2,0},{-1,4,0,0,7,1,0},{-1,4,-1,2,12,2,0},{-1,4,1,1,10,2,0},{-1,4,1,1,10,2,0},{-1,4,0,0,7,1,0},{-1,4,1,2,12,2,0},
-{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,0,7,1,0},{-1,4,0,2,11,2,0},{-1,4,0,2,11,2,0},{-1,4,0,3,11,2,0},{-1,4,0,3,11,2,0},
-{-1,4,0,1,9,2,0},{-1,4,0,1,9,2,0},{-1,4,0,1,9,2,0},{-1,4,0,1,9,2,0},{-1,4,0,1,9,2,0},{-1,4,0,1,9,2,0},{-1,4,0,2,11,2,0},{-1,4,0,0,7,1,0},
-{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},
-{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},
-{-1,2,-2,1,10,2,0},{-1,2,-2,1,10,2,0},{-1,2,0,0,5,1,0},{-1,2,-2,2,12,2,0},{-1,2,2,1,10,2,0},{-1,2,2,1,10,2,0},{-1,2,0,0,5,1,0},{-1,2,2,2,12,2,0},
-{-1,2,-3,1,10,2,0},{-1,2,-3,1,10,2,0},{-1,2,0,0,5,1,0},{-1,2,-3,2,12,2,0},{-1,2,3,1,10,2,0},{-1,2,3,1,10,2,0},{-1,2,0,0,5,1,0},{-1,2,3,2,12,2,0},
-{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},{-1,2,-1,1,8,2,0},
-{-1,2,-1,1,8,2,0},{-1,2,0,0,5,1,0},{-1,2,-1,3,12,2,0},{-1,2,-1,4,12,2,0},{-1,2,-1,2,10,2,0},{-1,2,-1,2,10,2,0},{-1,2,-1,2,10,2,0},{-1,2,-1,2,10,2,0},
-{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},{-1,2,1,1,8,2,0},
-{-1,2,1,1,8,2,0},{-1,2,0,0,5,1,0},{-1,2,1,3,12,2,0},{-1,2,1,4,12,2,0},{-1,2,1,2,10,2,0},{-1,2,1,2,10,2,0},{-1,2,1,2,10,2,0},{-1,2,1,2,10,2,0},
-{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},{-1,2,0,0,5,1,0},
-{-1,2,0,4,11,2,0},{-1,2,0,4,11,2,0},{-1,2,0,5,11,2,0},{-1,2,0,5,11,2,0},{-1,2,0,6,11,2,0},{-1,2,0,6,11,2,0},{-1,2,0,7,11,2,0},{-1,2,0,7,11,2,0},
-{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},
-{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},{-1,2,0,3,9,2,0},
-{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},
-{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},
-{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},{-1,2,0,1,7,2,0},
-{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,2,9,2,0},{-1,2,0,3,11,2,0},{-1,2,0,0,5,1,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,-4,1,10,2,0},{1,1,-4,1,10,2,0},{1,1,0,0,3,1,0},{1,1,-4,2,12,2,0},{1,1,4,1,10,2,0},{1,1,4,1,10,2,0},{1,1,0,0,3,1,0},{1,1,4,2,12,2,0},
-{1,1,-5,1,10,2,0},{1,1,-5,1,10,2,0},{1,1,0,0,3,1,0},{1,1,-5,2,12,2,0},{1,1,5,1,10,2,0},{1,1,5,1,10,2,0},{1,1,0,0,3,1,0},{1,1,5,2,12,2,0},
-{1,1,-6,1,10,2,0},{1,1,-6,1,10,2,0},{1,1,0,0,3,1,0},{1,1,-6,2,12,2,0},{1,1,6,1,10,2,0},{1,1,6,1,10,2,0},{1,1,0,0,3,1,0},{1,1,6,2,12,2,0},
-{1,1,-7,1,10,2,0},{1,1,-7,1,10,2,0},{1,1,0,0,3,1,0},{1,1,-7,2,12,2,0},{1,1,7,1,10,2,0},{1,1,7,1,10,2,0},{1,1,0,0,3,1,0},{1,1,7,2,12,2,0},
-{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},{1,1,-2,1,8,2,0},
-{1,1,-2,1,8,2,0},{1,1,0,0,3,1,0},{1,1,-2,3,12,2,0},{1,1,-2,4,12,2,0},{1,1,-2,2,10,2,0},{1,1,-2,2,10,2,0},{1,1,-2,2,10,2,0},{1,1,-2,2,10,2,0},
-{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},{1,1,2,1,8,2,0},
-{1,1,2,1,8,2,0},{1,1,0,0,3,1,0},{1,1,2,3,12,2,0},{1,1,2,4,12,2,0},{1,1,2,2,10,2,0},{1,1,2,2,10,2,0},{1,1,2,2,10,2,0},{1,1,2,2,10,2,0},
-{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},{1,1,-3,1,8,2,0},
-{1,1,-3,1,8,2,0},{1,1,0,0,3,1,0},{1,1,-3,3,12,2,0},{1,1,-3,4,12,2,0},{1,1,-3,2,10,2,0},{1,1,-3,2,10,2,0},{1,1,-3,2,10,2,0},{1,1,-3,2,10,2,0},
-{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},{1,1,3,1,8,2,0},
-{1,1,3,1,8,2,0},{1,1,0,0,3,1,0},{1,1,3,3,12,2,0},{1,1,3,4,12,2,0},{1,1,3,2,10,2,0},{1,1,3,2,10,2,0},{1,1,3,2,10,2,0},{1,1,3,2,10,2,0},
-{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},
-{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},
-{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},
-{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},
-{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,1,6,2,0},{1,1,-1,5,12,2,0},{1,1,-1,6,12,2,0},{1,1,-1,7,12,2,0},{1,1,-1,8,12,2,0},
-{1,1,-1,3,10,2,0},{1,1,-1,3,10,2,0},{1,1,-1,3,10,2,0},{1,1,-1,3,10,2,0},{1,1,-1,4,10,2,0},{1,1,-1,4,10,2,0},{1,1,-1,4,10,2,0},{1,1,-1,4,10,2,0},
-{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},
-{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},{1,1,-1,2,8,2,0},
-{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},
-{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},
-{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},
-{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},
-{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,1,6,2,0},{1,1,1,5,12,2,0},{1,1,1,6,12,2,0},{1,1,1,7,12,2,0},{1,1,1,8,12,2,0},
-{1,1,1,3,10,2,0},{1,1,1,3,10,2,0},{1,1,1,3,10,2,0},{1,1,1,3,10,2,0},{1,1,1,4,10,2,0},{1,1,1,4,10,2,0},{1,1,1,4,10,2,0},{1,1,1,4,10,2,0},
-{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},
-{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},{1,1,1,2,8,2,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},{1,1,0,0,3,1,0},
-{1,1,0,8,11,2,0},{1,1,0,8,11,2,0},{1,1,0,9,11,2,0},{1,1,0,9,11,2,0},{1,1,0,10,11,2,0},{1,1,0,10,11,2,0},{1,1,0,11,11,2,0},{1,1,0,11,11,2,0},
-{1,1,0,12,11,2,0},{1,1,0,12,11,2,0},{1,1,0,13,11,2,0},{1,1,0,13,11,2,0},{1,1,0,14,11,2,0},{1,1,0,14,11,2,0},{1,1,0,15,11,2,0},{1,1,0,15,11,2,0},
-{1,5,0,0,9,1,0},{1,5,0,0,9,1,0},{1,5,0,0,9,1,0},{1,5,0,0,9,1,0},{1,5,0,0,9,1,0},{1,5,0,0,9,1,0},{1,5,0,1,11,2,0},{1,5,0,0,9,1,0},
-{1,6,0,0,9,1,0},{1,6,0,0,9,1,0},{1,6,0,0,9,1,0},{1,6,0,0,9,1,0},{1,6,0,0,9,1,0},{1,6,0,0,9,1,0},{1,6,0,1,11,2,0},{1,6,0,0,9,1,0},
-{1,7,0,0,9,1,0},{1,7,0,0,9,1,0},{1,7,0,0,9,1,0},{1,7,0,0,9,1,0},{1,7,0,0,9,1,0},{1,7,0,0,9,1,0},{1,7,0,1,11,2,0},{1,7,0,0,9,1,0},
-{1,8,0,0,9,1,0},{1,8,0,0,9,1,0},{1,8,0,0,9,1,0},{1,8,0,0,9,1,0},{1,8,0,0,9,1,0},{1,8,0,0,9,1,0},{1,8,0,1,11,2,0},{1,8,0,0,9,1,0},
-{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},
-{1,3,-1,1,10,2,0},{1,3,-1,1,10,2,0},{1,3,0,0,7,1,0},{1,3,-1,2,12,2,0},{1,3,1,1,10,2,0},{1,3,1,1,10,2,0},{1,3,0,0,7,1,0},{1,3,1,2,12,2,0},
-{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,0,7,1,0},{1,3,0,2,11,2,0},{1,3,0,2,11,2,0},{1,3,0,3,11,2,0},{1,3,0,3,11,2,0},
-{1,3,0,1,9,2,0},{1,3,0,1,9,2,0},{1,3,0,1,9,2,0},{1,3,0,1,9,2,0},{1,3,0,1,9,2,0},{1,3,0,1,9,2,0},{1,3,0,2,11,2,0},{1,3,0,0,7,1,0},
-{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},
-{1,4,-1,1,10,2,0},{1,4,-1,1,10,2,0},{1,4,0,0,7,1,0},{1,4,-1,2,12,2,0},{1,4,1,1,10,2,0},{1,4,1,1,10,2,0},{1,4,0,0,7,1,0},{1,4,1,2,12,2,0},
-{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,0,7,1,0},{1,4,0,2,11,2,0},{1,4,0,2,11,2,0},{1,4,0,3,11,2,0},{1,4,0,3,11,2,0},
-{1,4,0,1,9,2,0},{1,4,0,1,9,2,0},{1,4,0,1,9,2,0},{1,4,0,1,9,2,0},{1,4,0,1,9,2,0},{1,4,0,1,9,2,0},{1,4,0,2,11,2,0},{1,4,0,0,7,1,0},
-{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},
-{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},
-{1,2,-2,1,10,2,0},{1,2,-2,1,10,2,0},{1,2,0,0,5,1,0},{1,2,-2,2,12,2,0},{1,2,2,1,10,2,0},{1,2,2,1,10,2,0},{1,2,0,0,5,1,0},{1,2,2,2,12,2,0},
-{1,2,-3,1,10,2,0},{1,2,-3,1,10,2,0},{1,2,0,0,5,1,0},{1,2,-3,2,12,2,0},{1,2,3,1,10,2,0},{1,2,3,1,10,2,0},{1,2,0,0,5,1,0},{1,2,3,2,12,2,0},
-{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},{1,2,-1,1,8,2,0},
-{1,2,-1,1,8,2,0},{1,2,0,0,5,1,0},{1,2,-1,3,12,2,0},{1,2,-1,4,12,2,0},{1,2,-1,2,10,2,0},{1,2,-1,2,10,2,0},{1,2,-1,2,10,2,0},{1,2,-1,2,10,2,0},
-{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},{1,2,1,1,8,2,0},
-{1,2,1,1,8,2,0},{1,2,0,0,5,1,0},{1,2,1,3,12,2,0},{1,2,1,4,12,2,0},{1,2,1,2,10,2,0},{1,2,1,2,10,2,0},{1,2,1,2,10,2,0},{1,2,1,2,10,2,0},
-{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},{1,2,0,0,5,1,0},
-{1,2,0,4,11,2,0},{1,2,0,4,11,2,0},{1,2,0,5,11,2,0},{1,2,0,5,11,2,0},{1,2,0,6,11,2,0},{1,2,0,6,11,2,0},{1,2,0,7,11,2,0},{1,2,0,7,11,2,0},
-{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},
-{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},{1,2,0,3,9,2,0},
-{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},
-{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},
-{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},{1,2,0,1,7,2,0},
-{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,2,9,2,0},{1,2,0,3,11,2,0},{1,2,0,0,5,1,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},{0,0,0,0,0,0,0},
-{0,32,0,0,12,1,0},{0,33,0,0,12,1,0},{0,34,0,0,12,1,0},{0,35,0,0,12,1,0},{0,36,0,0,12,1,0},{0,37,0,0,12,1,0},{0,38,0,0,12,1,0},{0,39,0,0,12,1,0},
-{0,40,0,0,12,1,0},{0,41,0,0,12,1,0},{0,42,0,0,12,1,0},{0,43,0,0,12,1,0},{0,44,0,0,12,1,0},{0,45,0,0,12,1,0},{0,46,0,0,12,1,0},{0,47,0,0,12,1,0},
-{0,48,0,0,12,1,0},{0,49,0,0,12,1,0},{0,50,0,0,12,1,0},{0,51,0,0,12,1,0},{0,52,0,0,12,1,0},{0,53,0,0,12,1,0},{0,54,0,0,12,1,0},{0,55,0,0,12,1,0},
-{0,56,0,0,12,1,0},{0,57,0,0,12,1,0},{0,58,0,0,12,1,0},{0,59,0,0,12,1,0},{0,60,0,0,12,1,0},{0,61,0,0,12,1,0},{0,62,0,0,12,1,0},{0,63,0,0,12,1,0},
-{0,16,0,0,10,1,0},{0,16,0,0,10,1,0},{0,16,0,0,10,1,0},{0,16,0,0,10,1,0},{0,17,0,0,10,1,0},{0,17,0,0,10,1,0},{0,17,0,0,10,1,0},{0,17,0,0,10,1,0},
-{0,18,0,0,10,1,0},{0,18,0,0,10,1,0},{0,18,0,0,10,1,0},{0,18,0,0,10,1,0},{0,19,0,0,10,1,0},{0,19,0,0,10,1,0},{0,19,0,0,10,1,0},{0,19,0,0,10,1,0},
-{0,20,0,0,10,1,0},{0,20,0,0,10,1,0},{0,20,0,0,10,1,0},{0,20,0,0,10,1,0},{0,21,0,0,10,1,0},{0,21,0,0,10,1,0},{0,21,0,0,10,1,0},{0,21,0,0,10,1,0},
-{0,22,0,0,10,1,0},{0,22,0,0,10,1,0},{0,22,0,0,10,1,0},{0,22,0,0,10,1,0},{0,23,0,0,10,1,0},{0,23,0,0,10,1,0},{0,23,0,0,10,1,0},{0,23,0,0,10,1,0},
-{0,24,0,0,10,1,0},{0,24,0,0,10,1,0},{0,24,0,0,10,1,0},{0,24,0,0,10,1,0},{0,25,0,0,10,1,0},{0,25,0,0,10,1,0},{0,25,0,0,10,1,0},{0,25,0,0,10,1,0},
-{0,26,0,0,10,1,0},{0,26,0,0,10,1,0},{0,26,0,0,10,1,0},{0,26,0,0,10,1,0},{0,27,0,0,10,1,0},{0,27,0,0,10,1,0},{0,27,0,0,10,1,0},{0,27,0,0,10,1,0},
-{0,28,0,0,10,1,0},{0,28,0,0,10,1,0},{0,28,0,0,10,1,0},{0,28,0,0,10,1,0},{0,29,0,0,10,1,0},{0,29,0,0,10,1,0},{0,29,0,0,10,1,0},{0,29,0,0,10,1,0},
-{0,30,0,0,10,1,0},{0,30,0,0,10,1,0},{0,30,0,0,10,1,0},{0,30,0,0,10,1,0},{0,31,0,0,10,1,0},{0,31,0,0,10,1,0},{0,31,0,0,10,1,0},{0,31,0,0,10,1,0},
-{0,8,0,0,8,1,0},{0,8,0,0,8,1,0},{0,8,0,0,8,1,0},{0,8,0,0,8,1,0},{0,8,-1,1,11,2,0},{0,8,0,0,8,1,0},{0,8,1,1,11,2,0},{0,8,0,0,8,1,0},
-{0,8,0,0,8,1,0},{0,8,0,0,8,1,0},{0,8,0,2,12,2,0},{0,8,0,3,12,2,0},{0,8,0,1,10,2,0},{0,8,0,1,10,2,0},{0,8,0,1,10,2,0},{0,8,0,0,8,1,0},
-{0,9,0,0,8,1,0},{0,9,0,0,8,1,0},{0,9,0,0,8,1,0},{0,9,0,0,8,1,0},{0,9,-1,1,11,2,0},{0,9,0,0,8,1,0},{0,9,1,1,11,2,0},{0,9,0,0,8,1,0},
-{0,9,0,0,8,1,0},{0,9,0,0,8,1,0},{0,9,0,2,12,2,0},{0,9,0,3,12,2,0},{0,9,0,1,10,2,0},{0,9,0,1,10,2,0},{0,9,0,1,10,2,0},{0,9,0,0,8,1,0},
-{0,10,0,0,8,1,0},{0,10,0,0,8,1,0},{0,10,0,0,8,1,0},{0,10,0,0,8,1,0},{0,10,-1,1,11,2,0},{0,10,0,0,8,1,0},{0,10,1,1,11,2,0},{0,10,0,0,8,1,0},
-{0,10,0,0,8,1,0},{0,10,0,0,8,1,0},{0,10,0,2,12,2,0},{0,10,0,3,12,2,0},{0,10,0,1,10,2,0},{0,10,0,1,10,2,0},{0,10,0,1,10,2,0},{0,10,0,0,8,1,0},
-{0,11,0,0,8,1,0},{0,11,0,0,8,1,0},{0,11,0,0,8,1,0},{0,11,0,0,8,1,0},{0,11,-1,1,11,2,0},{0,11,0,0,8,1,0},{0,11,1,1,11,2,0},{0,11,0,0,8,1,0},
-{0,11,0,0,8,1,0},{0,11,0,0,8,1,0},{0,11,0,2,12,2,0},{0,11,0,3,12,2,0},{0,11,0,1,10,2,0},{0,11,0,1,10,2,0},{0,11,0,1,10,2,0},{0,11,0,0,8,1,0},
-{0,12,0,0,8,1,0},{0,12,0,0,8,1,0},{0,12,0,0,8,1,0},{0,12,0,0,8,1,0},{0,12,-1,1,11,2,0},{0,12,0,0,8,1,0},{0,12,1,1,11,2,0},{0,12,0,0,8,1,0},
-{0,12,0,0,8,1,0},{0,12,0,0,8,1,0},{0,12,0,2,12,2,0},{0,12,0,3,12,2,0},{0,12,0,1,10,2,0},{0,12,0,1,10,2,0},{0,12,0,1,10,2,0},{0,12,0,0,8,1,0},
-{0,13,0,0,8,1,0},{0,13,0,0,8,1,0},{0,13,0,0,8,1,0},{0,13,0,0,8,1,0},{0,13,-1,1,11,2,0},{0,13,0,0,8,1,0},{0,13,1,1,11,2,0},{0,13,0,0,8,1,0},
-{0,13,0,0,8,1,0},{0,13,0,0,8,1,0},{0,13,0,2,12,2,0},{0,13,0,3,12,2,0},{0,13,0,1,10,2,0},{0,13,0,1,10,2,0},{0,13,0,1,10,2,0},{0,13,0,0,8,1,0},
-{0,14,0,0,8,1,0},{0,14,0,0,8,1,0},{0,14,0,0,8,1,0},{0,14,0,0,8,1,0},{0,14,-1,1,11,2,0},{0,14,0,0,8,1,0},{0,14,1,1,11,2,0},{0,14,0,0,8,1,0},
-{0,14,0,0,8,1,0},{0,14,0,0,8,1,0},{0,14,0,2,12,2,0},{0,14,0,3,12,2,0},{0,14,0,1,10,2,0},{0,14,0,1,10,2,0},{0,14,0,1,10,2,0},{0,14,0,0,8,1,0},
-{0,15,0,0,8,1,0},{0,15,0,0,8,1,0},{0,15,0,0,8,1,0},{0,15,0,0,8,1,0},{0,15,-1,1,11,2,0},{0,15,0,0,8,1,0},{0,15,1,1,11,2,0},{0,15,0,0,8,1,0},
-{0,15,0,0,8,1,0},{0,15,0,0,8,1,0},{0,15,0,2,12,2,0},{0,15,0,3,12,2,0},{0,15,0,1,10,2,0},{0,15,0,1,10,2,0},{0,15,0,1,10,2,0},{0,15,0,0,8,1,0},
-{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},
-{0,4,-2,1,11,2,0},{0,4,0,0,6,1,0},{0,4,2,1,11,2,0},{0,4,0,0,6,1,0},{0,4,-3,1,11,2,0},{0,4,0,0,6,1,0},{0,4,3,1,11,2,0},{0,4,0,0,6,1,0},
-{0,4,-1,1,9,2,0},{0,4,-1,1,9,2,0},{0,4,-1,1,9,2,0},{0,4,-1,1,9,2,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,-1,2,11,2,0},{0,4,-1,2,11,2,0},
-{0,4,1,1,9,2,0},{0,4,1,1,9,2,0},{0,4,1,1,9,2,0},{0,4,1,1,9,2,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,1,2,11,2,0},{0,4,1,2,11,2,0},
-{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,0,6,1,0},{0,4,0,4,12,2,0},{0,4,0,5,12,2,0},{0,4,0,6,12,2,0},{0,4,0,7,12,2,0},
-{0,4,0,2,10,2,0},{0,4,0,2,10,2,0},{0,4,0,2,10,2,0},{0,4,0,2,10,2,0},{0,4,0,3,10,2,0},{0,4,0,3,10,2,0},{0,4,0,3,10,2,0},{0,4,0,3,10,2,0},
-{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},
-{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,1,8,2,0},{0,4,0,2,10,2,0},{0,4,0,2,10,2,0},{0,4,0,2,10,2,0},{0,4,0,0,6,1,0},
-{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},
-{0,5,-2,1,11,2,0},{0,5,0,0,6,1,0},{0,5,2,1,11,2,0},{0,5,0,0,6,1,0},{0,5,-3,1,11,2,0},{0,5,0,0,6,1,0},{0,5,3,1,11,2,0},{0,5,0,0,6,1,0},
-{0,5,-1,1,9,2,0},{0,5,-1,1,9,2,0},{0,5,-1,1,9,2,0},{0,5,-1,1,9,2,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,-1,2,11,2,0},{0,5,-1,2,11,2,0},
-{0,5,1,1,9,2,0},{0,5,1,1,9,2,0},{0,5,1,1,9,2,0},{0,5,1,1,9,2,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,1,2,11,2,0},{0,5,1,2,11,2,0},
-{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,0,6,1,0},{0,5,0,4,12,2,0},{0,5,0,5,12,2,0},{0,5,0,6,12,2,0},{0,5,0,7,12,2,0},
-{0,5,0,2,10,2,0},{0,5,0,2,10,2,0},{0,5,0,2,10,2,0},{0,5,0,2,10,2,0},{0,5,0,3,10,2,0},{0,5,0,3,10,2,0},{0,5,0,3,10,2,0},{0,5,0,3,10,2,0},
-{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},
-{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,1,8,2,0},{0,5,0,2,10,2,0},{0,5,0,2,10,2,0},{0,5,0,2,10,2,0},{0,5,0,0,6,1,0},
-{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},
-{0,6,-2,1,11,2,0},{0,6,0,0,6,1,0},{0,6,2,1,11,2,0},{0,6,0,0,6,1,0},{0,6,-3,1,11,2,0},{0,6,0,0,6,1,0},{0,6,3,1,11,2,0},{0,6,0,0,6,1,0},
-{0,6,-1,1,9,2,0},{0,6,-1,1,9,2,0},{0,6,-1,1,9,2,0},{0,6,-1,1,9,2,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,-1,2,11,2,0},{0,6,-1,2,11,2,0},
-{0,6,1,1,9,2,0},{0,6,1,1,9,2,0},{0,6,1,1,9,2,0},{0,6,1,1,9,2,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,1,2,11,2,0},{0,6,1,2,11,2,0},
-{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,0,6,1,0},{0,6,0,4,12,2,0},{0,6,0,5,12,2,0},{0,6,0,6,12,2,0},{0,6,0,7,12,2,0},
-{0,6,0,2,10,2,0},{0,6,0,2,10,2,0},{0,6,0,2,10,2,0},{0,6,0,2,10,2,0},{0,6,0,3,10,2,0},{0,6,0,3,10,2,0},{0,6,0,3,10,2,0},{0,6,0,3,10,2,0},
-{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},
-{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,1,8,2,0},{0,6,0,2,10,2,0},{0,6,0,2,10,2,0},{0,6,0,2,10,2,0},{0,6,0,0,6,1,0},
-{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},
-{0,7,-2,1,11,2,0},{0,7,0,0,6,1,0},{0,7,2,1,11,2,0},{0,7,0,0,6,1,0},{0,7,-3,1,11,2,0},{0,7,0,0,6,1,0},{0,7,3,1,11,2,0},{0,7,0,0,6,1,0},
-{0,7,-1,1,9,2,0},{0,7,-1,1,9,2,0},{0,7,-1,1,9,2,0},{0,7,-1,1,9,2,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,-1,2,11,2,0},{0,7,-1,2,11,2,0},
-{0,7,1,1,9,2,0},{0,7,1,1,9,2,0},{0,7,1,1,9,2,0},{0,7,1,1,9,2,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,1,2,11,2,0},{0,7,1,2,11,2,0},
-{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,0,6,1,0},{0,7,0,4,12,2,0},{0,7,0,5,12,2,0},{0,7,0,6,12,2,0},{0,7,0,7,12,2,0},
-{0,7,0,2,10,2,0},{0,7,0,2,10,2,0},{0,7,0,2,10,2,0},{0,7,0,2,10,2,0},{0,7,0,3,10,2,0},{0,7,0,3,10,2,0},{0,7,0,3,10,2,0},{0,7,0,3,10,2,0},
-{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},
-{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,1,8,2,0},{0,7,0,2,10,2,0},{0,7,0,2,10,2,0},{0,7,0,2,10,2,0},{0,7,0,0,6,1,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,-4,1,11,2,0},{0,2,0,0,4,1,0},{0,2,4,1,11,2,0},{0,2,0,0,4,1,0},{0,2,-5,1,11,2,0},{0,2,0,0,4,1,0},{0,2,5,1,11,2,0},{0,2,0,0,4,1,0},
-{0,2,-6,1,11,2,0},{0,2,0,0,4,1,0},{0,2,6,1,11,2,0},{0,2,0,0,4,1,0},{0,2,-7,1,11,2,0},{0,2,0,0,4,1,0},{0,2,7,1,11,2,0},{0,2,0,0,4,1,0},
-{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-2,2,11,2,0},{0,2,-2,2,11,2,0},
-{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,2,2,11,2,0},{0,2,2,2,11,2,0},
-{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-3,2,11,2,0},{0,2,-3,2,11,2,0},
-{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,3,2,11,2,0},{0,2,3,2,11,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-1,3,11,2,0},{0,2,-1,3,11,2,0},{0,2,-1,4,11,2,0},{0,2,-1,4,11,2,0},
-{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,1,3,11,2,0},{0,2,1,3,11,2,0},{0,2,1,4,11,2,0},{0,2,1,4,11,2,0},
-{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,0,8,12,2,0},{0,2,0,9,12,2,0},{0,2,0,10,12,2,0},{0,2,0,11,12,2,0},{0,2,0,12,12,2,0},{0,2,0,13,12,2,0},{0,2,0,14,12,2,0},{0,2,0,15,12,2,0},
-{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},
-{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},
-{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},
-{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},{0,2,0,1,6,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,3,10,2,0},{0,2,0,3,10,2,0},{0,2,0,3,10,2,0},{0,2,0,0,4,1,0},
-{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},
-{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},
-{0,3,-4,1,11,2,0},{0,3,0,0,4,1,0},{0,3,4,1,11,2,0},{0,3,0,0,4,1,0},{0,3,-5,1,11,2,0},{0,3,0,0,4,1,0},{0,3,5,1,11,2,0},{0,3,0,0,4,1,0},
-{0,3,-6,1,11,2,0},{0,3,0,0,4,1,0},{0,3,6,1,11,2,0},{0,3,0,0,4,1,0},{0,3,-7,1,11,2,0},{0,3,0,0,4,1,0},{0,3,7,1,11,2,0},{0,3,0,0,4,1,0},
-{0,3,-2,1,9,2,0},{0,3,-2,1,9,2,0},{0,3,-2,1,9,2,0},{0,3,-2,1,9,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,-2,2,11,2,0},{0,3,-2,2,11,2,0},
-{0,3,2,1,9,2,0},{0,3,2,1,9,2,0},{0,3,2,1,9,2,0},{0,3,2,1,9,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,2,2,11,2,0},{0,3,2,2,11,2,0},
-{0,3,-3,1,9,2,0},{0,3,-3,1,9,2,0},{0,3,-3,1,9,2,0},{0,3,-3,1,9,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,-3,2,11,2,0},{0,3,-3,2,11,2,0},
-{0,3,3,1,9,2,0},{0,3,3,1,9,2,0},{0,3,3,1,9,2,0},{0,3,3,1,9,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,3,2,11,2,0},{0,3,3,2,11,2,0},
-{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},
-{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},
-{0,3,-1,1,7,2,0},{0,3,-1,1,7,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,-1,3,11,2,0},{0,3,-1,3,11,2,0},{0,3,-1,4,11,2,0},{0,3,-1,4,11,2,0},
-{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},{0,3,-1,2,9,2,0},
-{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},
-{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},
-{0,3,1,1,7,2,0},{0,3,1,1,7,2,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,1,3,11,2,0},{0,3,1,3,11,2,0},{0,3,1,4,11,2,0},{0,3,1,4,11,2,0},
-{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},{0,3,1,2,9,2,0},
-{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},{0,3,0,0,4,1,0},
-{0,3,0,8,12,2,0},{0,3,0,9,12,2,0},{0,3,0,10,12,2,0},{0,3,0,11,12,2,0},{0,3,0,12,12,2,0},{0,3,0,13,12,2,0},{0,3,0,14,12,2,0},{0,3,0,15,12,2,0},
-{0,3,0,4,10,2,0},{0,3,0,4,10,2,0},{0,3,0,4,10,2,0},{0,3,0,4,10,2,0},{0,3,0,5,10,2,0},{0,3,0,5,10,2,0},{0,3,0,5,10,2,0},{0,3,0,5,10,2,0},
-{0,3,0,6,10,2,0},{0,3,0,6,10,2,0},{0,3,0,6,10,2,0},{0,3,0,6,10,2,0},{0,3,0,7,10,2,0},{0,3,0,7,10,2,0},{0,3,0,7,10,2,0},{0,3,0,7,10,2,0},
-{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},
-{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},
-{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},
-{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},{0,3,0,3,8,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},{0,3,0,1,6,2,0},
-{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},
-{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,2,8,2,0},{0,3,0,3,10,2,0},{0,3,0,3,10,2,0},{0,3,0,3,10,2,0},{0,3,0,0,4,1,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,-8,1,11,2,0},{0,1,0,0,2,1,0},{0,1,8,1,11,2,0},{0,1,0,0,2,1,0},{0,1,-9,1,11,2,0},{0,1,0,0,2,1,0},{0,1,9,1,11,2,0},{0,1,0,0,2,1,0},
-{0,1,-10,1,11,2,0},{0,1,0,0,2,1,0},{0,1,10,1,11,2,0},{0,1,0,0,2,1,0},{0,1,-11,1,11,2,0},{0,1,0,0,2,1,0},{0,1,11,1,11,2,0},{0,1,0,0,2,1,0},
-{0,1,-12,1,11,2,0},{0,1,0,0,2,1,0},{0,1,12,1,11,2,0},{0,1,0,0,2,1,0},{0,1,-13,1,11,2,0},{0,1,0,0,2,1,0},{0,1,13,1,11,2,0},{0,1,0,0,2,1,0},
-{0,1,-14,1,11,2,0},{0,1,0,0,2,1,0},{0,1,14,1,11,2,0},{0,1,0,0,2,1,0},{0,1,-15,1,11,2,0},{0,1,0,0,2,1,0},{0,1,15,1,11,2,0},{0,1,0,0,2,1,0},
-{0,1,-4,1,9,2,0},{0,1,-4,1,9,2,0},{0,1,-4,1,9,2,0},{0,1,-4,1,9,2,0},{0,1,-4,1,9,2,0},{0,1,0,0,2,1,0},{0,1,-4,2,11,2,0},{0,1,-4,2,11,2,0},
-{0,1,4,1,9,2,0},{0,1,4,1,9,2,0},{0,1,4,1,9,2,0},{0,1,4,1,9,2,0},{0,1,4,1,9,2,0},{0,1,0,0,2,1,0},{0,1,4,2,11,2,0},{0,1,4,2,11,2,0},
-{0,1,-5,1,9,2,0},{0,1,-5,1,9,2,0},{0,1,-5,1,9,2,0},{0,1,-5,1,9,2,0},{0,1,-5,1,9,2,0},{0,1,0,0,2,1,0},{0,1,-5,2,11,2,0},{0,1,-5,2,11,2,0},
-{0,1,5,1,9,2,0},{0,1,5,1,9,2,0},{0,1,5,1,9,2,0},{0,1,5,1,9,2,0},{0,1,5,1,9,2,0},{0,1,0,0,2,1,0},{0,1,5,2,11,2,0},{0,1,5,2,11,2,0},
-{0,1,-6,1,9,2,0},{0,1,-6,1,9,2,0},{0,1,-6,1,9,2,0},{0,1,-6,1,9,2,0},{0,1,-6,1,9,2,0},{0,1,0,0,2,1,0},{0,1,-6,2,11,2,0},{0,1,-6,2,11,2,0},
-{0,1,6,1,9,2,0},{0,1,6,1,9,2,0},{0,1,6,1,9,2,0},{0,1,6,1,9,2,0},{0,1,6,1,9,2,0},{0,1,0,0,2,1,0},{0,1,6,2,11,2,0},{0,1,6,2,11,2,0},
-{0,1,-7,1,9,2,0},{0,1,-7,1,9,2,0},{0,1,-7,1,9,2,0},{0,1,-7,1,9,2,0},{0,1,-7,1,9,2,0},{0,1,0,0,2,1,0},{0,1,-7,2,11,2,0},{0,1,-7,2,11,2,0},
-{0,1,7,1,9,2,0},{0,1,7,1,9,2,0},{0,1,7,1,9,2,0},{0,1,7,1,9,2,0},{0,1,7,1,9,2,0},{0,1,0,0,2,1,0},{0,1,7,2,11,2,0},{0,1,7,2,11,2,0},
-{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},
-{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},
-{0,1,-2,1,7,2,0},{0,1,-2,1,7,2,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,-2,3,11,2,0},{0,1,-2,3,11,2,0},{0,1,-2,4,11,2,0},{0,1,-2,4,11,2,0},
-{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},{0,1,-2,2,9,2,0},
-{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},
-{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},
-{0,1,2,1,7,2,0},{0,1,2,1,7,2,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,2,3,11,2,0},{0,1,2,3,11,2,0},{0,1,2,4,11,2,0},{0,1,2,4,11,2,0},
-{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},{0,1,2,2,9,2,0},
-{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},
-{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},
-{0,1,-3,1,7,2,0},{0,1,-3,1,7,2,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,-3,3,11,2,0},{0,1,-3,3,11,2,0},{0,1,-3,4,11,2,0},{0,1,-3,4,11,2,0},
-{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},{0,1,-3,2,9,2,0},
-{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},
-{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},
-{0,1,3,1,7,2,0},{0,1,3,1,7,2,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,3,3,11,2,0},{0,1,3,3,11,2,0},{0,1,3,4,11,2,0},{0,1,3,4,11,2,0},
-{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},{0,1,3,2,9,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},{0,1,-1,1,5,2,0},
-{0,1,-1,5,11,2,0},{0,1,-1,5,11,2,0},{0,1,-1,6,11,2,0},{0,1,-1,6,11,2,0},{0,1,-1,7,11,2,0},{0,1,-1,7,11,2,0},{0,1,-1,8,11,2,0},{0,1,-1,8,11,2,0},
-{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},{0,1,-1,3,9,2,0},
-{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},{0,1,-1,4,9,2,0},
-{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},
-{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},
-{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},
-{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},{0,1,-1,2,7,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},{0,1,1,1,5,2,0},
-{0,1,1,5,11,2,0},{0,1,1,5,11,2,0},{0,1,1,6,11,2,0},{0,1,1,6,11,2,0},{0,1,1,7,11,2,0},{0,1,1,7,11,2,0},{0,1,1,8,11,2,0},{0,1,1,8,11,2,0},
-{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},{0,1,1,3,9,2,0},
-{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},{0,1,1,4,9,2,0},
-{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},
-{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},
-{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},
-{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},{0,1,1,2,7,2,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},{0,1,0,0,2,1,0},
-{0,1,0,16,12,2,0},{0,1,0,17,12,2,0},{0,1,0,18,12,2,0},{0,1,0,19,12,2,0},{0,1,0,20,12,2,0},{0,1,0,21,12,2,0},{0,1,0,22,12,2,0},{0,1,0,23,12,2,0},
-{0,1,0,24,12,2,0},{0,1,0,25,12,2,0},{0,1,0,26,12,2,0},{0,1,0,27,12,2,0},{0,1,0,28,12,2,0},{0,1,0,29,12,2,0},{0,1,0,30,12,2,0},{0,1,0,31,12,2,0},
-{0,1,0,8,10,2,0},{0,1,0,8,10,2,0},{0,1,0,8,10,2,0},{0,1,0,8,10,2,0},{0,1,0,9,10,2,0},{0,1,0,9,10,2,0},{0,1,0,9,10,2,0},{0,1,0,9,10,2,0},
-{0,1,0,10,10,2,0},{0,1,0,10,10,2,0},{0,1,0,10,10,2,0},{0,1,0,10,10,2,0},{0,1,0,11,10,2,0},{0,1,0,11,10,2,0},{0,1,0,11,10,2,0},{0,1,0,11,10,2,0},
-{0,1,0,12,10,2,0},{0,1,0,12,10,2,0},{0,1,0,12,10,2,0},{0,1,0,12,10,2,0},{0,1,0,13,10,2,0},{0,1,0,13,10,2,0},{0,1,0,13,10,2,0},{0,1,0,13,10,2,0},
-{0,1,0,14,10,2,0},{0,1,0,14,10,2,0},{0,1,0,14,10,2,0},{0,1,0,14,10,2,0},{0,1,0,15,10,2,0},{0,1,0,15,10,2,0},{0,1,0,15,10,2,0},{0,1,0,15,10,2,0},
-{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},
-{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},{0,1,0,4,8,2,0},
-{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},
-{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},{0,1,0,5,8,2,0},
-{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},
-{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},{0,1,0,6,8,2,0},
-{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},
-{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},{0,1,0,7,8,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},{0,1,0,2,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},{0,1,0,3,6,2,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,-4,1,11,2,0},{0,2,0,0,4,1,0},{0,2,4,1,11,2,0},{0,2,0,0,4,1,0},{0,2,-5,1,11,2,0},{0,2,0,0,4,1,0},{0,2,5,1,11,2,0},{0,2,0,0,4,1,0},
-{0,2,-6,1,11,2,0},{0,2,0,0,4,1,0},{0,2,6,1,11,2,0},{0,2,0,0,4,1,0},{0,2,-7,1,11,2,0},{0,2,0,0,4,1,0},{0,2,7,1,11,2,0},{0,2,0,0,4,1,0},
-{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,-2,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-2,2,11,2,0},{0,2,-2,2,11,2,0},
-{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,2,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,2,2,11,2,0},{0,2,2,2,11,2,0},
-{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,-3,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-3,2,11,2,0},{0,2,-3,2,11,2,0},
-{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,3,1,9,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,3,2,11,2,0},{0,2,3,2,11,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},
-{0,2,-1,1,7,2,0},{0,2,-1,1,7,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,-1,3,11,2,0},{0,2,-1,3,11,2,0},{0,2,-1,4,11,2,0},{0,2,-1,4,11,2,0},
-{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},{0,2,-1,2,9,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},
-{0,2,1,1,7,2,0},{0,2,1,1,7,2,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,1,3,11,2,0},{0,2,1,3,11,2,0},{0,2,1,4,11,2,0},{0,2,1,4,11,2,0},
-{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},{0,2,1,2,9,2,0},
-{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},{0,2,0,0,4,1,0},
-{0,2,0,8,12,2,0},{0,2,0,9,12,2,0},{0,2,0,10,12,2,0},{0,2,0,11,12,2,0},{0,2,0,12,12,2,0},{0,2,0,13,12,2,0},{0,2,0,14,12,2,0},{0,2,0,15,12,2,0},
-{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,4,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},{0,2,0,5,10,2,0},
-{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,6,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},{0,2,0,7,10,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},
-{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},{0,2,0,2,8,2,0},
-{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},
-{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},{0,2,0,3,8,2,0},
-{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},
-{0,3,-2,1,11,2,0},{0,3,0,0,6,1,0},{0,3,2,1,11,2,0},{0,3,0,0,6,1,0},{0,3,-3,1,11,2,0},{0,3,0,0,6,1,0},{0,3,3,1,11,2,0},{0,3,0,0,6,1,0},
-{0,3,-1,1,9,2,0},{0,3,-1,1,9,2,0},{0,3,-1,1,9,2,0},{0,3,-1,1,9,2,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,-1,2,11,2,0},{0,3,-1,2,11,2,0},
-{0,3,1,1,9,2,0},{0,3,1,1,9,2,0},{0,3,1,1,9,2,0},{0,3,1,1,9,2,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,1,2,11,2,0},{0,3,1,2,11,2,0},
-{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,0,6,1,0},{0,3,0,4,12,2,0},{0,3,0,5,12,2,0},{0,3,0,6,12,2,0},{0,3,0,7,12,2,0},
-{0,3,0,2,10,2,0},{0,3,0,2,10,2,0},{0,3,0,2,10,2,0},{0,3,0,2,10,2,0},{0,3,0,3,10,2,0},{0,3,0,3,10,2,0},{0,3,0,3,10,2,0},{0,3,0,3,10,2,0},
-{0,4,0,0,8,1,0},{0,4,0,0,8,1,0},{0,4,0,0,8,1,0},{0,4,0,0,8,1,0},{0,4,-1,1,11,2,0},{0,4,0,0,8,1,0},{0,4,1,1,11,2,0},{0,4,0,0,8,1,0},
-{0,4,0,0,8,1,0},{0,4,0,0,8,1,0},{0,4,0,2,12,2,0},{0,4,0,3,12,2,0},{0,5,0,0,10,1,0},{0,5,0,0,10,1,0},{0,5,0,0,10,1,0},{0,6,0,0,12,1,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{11,1,1,0,-16,0},{11,1,1,0,-16,0},{11,1,1,0,16,0},{11,1,1,0,16,0},{11,1,1,0,-17,0},{11,1,1,0,-17,0},{11,1,1,0,17,0},{11,1,1,0,17,0},
+{11,1,1,0,-18,0},{11,1,1,0,-18,0},{11,1,1,0,18,0},{11,1,1,0,18,0},{11,1,1,0,-19,0},{11,1,1,0,-19,0},{11,1,1,0,19,0},{11,1,1,0,19,0},
+{11,1,1,0,-20,0},{11,1,1,0,-20,0},{11,1,1,0,20,0},{11,1,1,0,20,0},{11,1,1,0,-21,0},{11,1,1,0,-21,0},{11,1,1,0,21,0},{11,1,1,0,21,0},
+{11,1,1,0,-22,0},{11,1,1,0,-22,0},{11,1,1,0,22,0},{11,1,1,0,22,0},{11,1,1,0,-23,0},{11,1,1,0,-23,0},{11,1,1,0,23,0},{11,1,1,0,23,0},
+{11,1,1,0,-24,0},{11,1,1,0,-24,0},{11,1,1,0,24,0},{11,1,1,0,24,0},{11,1,1,0,-25,0},{11,1,1,0,-25,0},{11,1,1,0,25,0},{11,1,1,0,25,0},
+{11,1,1,0,-26,0},{11,1,1,0,-26,0},{11,1,1,0,26,0},{11,1,1,0,26,0},{11,1,1,0,-27,0},{11,1,1,0,-27,0},{11,1,1,0,27,0},{11,1,1,0,27,0},
+{11,1,1,0,-28,0},{11,1,1,0,-28,0},{11,1,1,0,28,0},{11,1,1,0,28,0},{11,1,1,0,-29,0},{11,1,1,0,-29,0},{11,1,1,0,29,0},{11,1,1,0,29,0},
+{11,1,1,0,-30,0},{11,1,1,0,-30,0},{11,1,1,0,30,0},{11,1,1,0,30,0},{11,1,1,0,-31,0},{11,1,1,0,-31,0},{11,1,1,0,31,0},{11,1,1,0,31,0},
+{9,1,1,0,-8,0},{9,1,1,0,-8,0},{9,1,1,0,-8,0},{9,1,1,0,-8,0},{9,1,1,0,-8,0},{9,1,1,0,-8,0},{11,2,2,0,-8,0},{11,2,2,0,-8,0},
+{9,1,1,0,8,0},{9,1,1,0,8,0},{9,1,1,0,8,0},{9,1,1,0,8,0},{9,1,1,0,8,0},{9,1,1,0,8,0},{11,2,2,0,8,0},{11,2,2,0,8,0},
+{9,1,1,0,-9,0},{9,1,1,0,-9,0},{9,1,1,0,-9,0},{9,1,1,0,-9,0},{9,1,1,0,-9,0},{9,1,1,0,-9,0},{11,2,2,0,-9,0},{11,2,2,0,-9,0},
+{9,1,1,0,9,0},{9,1,1,0,9,0},{9,1,1,0,9,0},{9,1,1,0,9,0},{9,1,1,0,9,0},{9,1,1,0,9,0},{11,2,2,0,9,0},{11,2,2,0,9,0},
+{9,1,1,0,-10,0},{9,1,1,0,-10,0},{9,1,1,0,-10,0},{9,1,1,0,-10,0},{9,1,1,0,-10,0},{9,1,1,0,-10,0},{11,2,2,0,-10,0},{11,2,2,0,-10,0},
+{9,1,1,0,10,0},{9,1,1,0,10,0},{9,1,1,0,10,0},{9,1,1,0,10,0},{9,1,1,0,10,0},{9,1,1,0,10,0},{11,2,2,0,10,0},{11,2,2,0,10,0},
+{9,1,1,0,-11,0},{9,1,1,0,-11,0},{9,1,1,0,-11,0},{9,1,1,0,-11,0},{9,1,1,0,-11,0},{9,1,1,0,-11,0},{11,2,2,0,-11,0},{11,2,2,0,-11,0},
+{9,1,1,0,11,0},{9,1,1,0,11,0},{9,1,1,0,11,0},{9,1,1,0,11,0},{9,1,1,0,11,0},{9,1,1,0,11,0},{11,2,2,0,11,0},{11,2,2,0,11,0},
+{9,1,1,0,-12,0},{9,1,1,0,-12,0},{9,1,1,0,-12,0},{9,1,1,0,-12,0},{9,1,1,0,-12,0},{9,1,1,0,-12,0},{11,2,2,0,-12,0},{11,2,2,0,-12,0},
+{9,1,1,0,12,0},{9,1,1,0,12,0},{9,1,1,0,12,0},{9,1,1,0,12,0},{9,1,1,0,12,0},{9,1,1,0,12,0},{11,2,2,0,12,0},{11,2,2,0,12,0},
+{9,1,1,0,-13,0},{9,1,1,0,-13,0},{9,1,1,0,-13,0},{9,1,1,0,-13,0},{9,1,1,0,-13,0},{9,1,1,0,-13,0},{11,2,2,0,-13,0},{11,2,2,0,-13,0},
+{9,1,1,0,13,0},{9,1,1,0,13,0},{9,1,1,0,13,0},{9,1,1,0,13,0},{9,1,1,0,13,0},{9,1,1,0,13,0},{11,2,2,0,13,0},{11,2,2,0,13,0},
+{9,1,1,0,-14,0},{9,1,1,0,-14,0},{9,1,1,0,-14,0},{9,1,1,0,-14,0},{9,1,1,0,-14,0},{9,1,1,0,-14,0},{11,2,2,0,-14,0},{11,2,2,0,-14,0},
+{9,1,1,0,14,0},{9,1,1,0,14,0},{9,1,1,0,14,0},{9,1,1,0,14,0},{9,1,1,0,14,0},{9,1,1,0,14,0},{11,2,2,0,14,0},{11,2,2,0,14,0},
+{9,1,1,0,-15,0},{9,1,1,0,-15,0},{9,1,1,0,-15,0},{9,1,1,0,-15,0},{9,1,1,0,-15,0},{9,1,1,0,-15,0},{11,2,2,0,-15,0},{11,2,2,0,-15,0},
+{9,1,1,0,15,0},{9,1,1,0,15,0},{9,1,1,0,15,0},{9,1,1,0,15,0},{9,1,1,0,15,0},{9,1,1,0,15,0},{11,2,2,0,15,0},{11,2,2,0,15,0},
+{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},
+{10,2,1,1,-4,-1},{10,2,1,1,-4,-1},{7,1,1,0,-4,0},{12,3,1,1,-4,-1},{10,2,1,1,-4,1},{10,2,1,1,-4,1},{7,1,1,0,-4,0},{12,3,1,1,-4,1},
+{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{7,1,1,0,-4,0},{11,3,3,0,-4,0},{11,3,3,0,-4,0},{11,4,4,0,-4,0},{11,4,4,0,-4,0},
+{9,2,2,0,-4,0},{9,2,2,0,-4,0},{9,2,2,0,-4,0},{9,2,2,0,-4,0},{9,2,2,0,-4,0},{9,2,2,0,-4,0},{11,3,2,2,-4,0},{9,2,2,0,-4,0},
+{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},
+{10,2,1,1,4,-1},{10,2,1,1,4,-1},{7,1,1,0,4,0},{12,3,1,1,4,-1},{10,2,1,1,4,1},{10,2,1,1,4,1},{7,1,1,0,4,0},{12,3,1,1,4,1},
+{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{7,1,1,0,4,0},{11,3,3,0,4,0},{11,3,3,0,4,0},{11,4,4,0,4,0},{11,4,4,0,4,0},
+{9,2,2,0,4,0},{9,2,2,0,4,0},{9,2,2,0,4,0},{9,2,2,0,4,0},{9,2,2,0,4,0},{9,2,2,0,4,0},{11,3,2,2,4,0},{9,2,2,0,4,0},
+{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},
+{10,2,1,1,-5,-1},{10,2,1,1,-5,-1},{7,1,1,0,-5,0},{12,3,1,1,-5,-1},{10,2,1,1,-5,1},{10,2,1,1,-5,1},{7,1,1,0,-5,0},{12,3,1,1,-5,1},
+{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{7,1,1,0,-5,0},{11,3,3,0,-5,0},{11,3,3,0,-5,0},{11,4,4,0,-5,0},{11,4,4,0,-5,0},
+{9,2,2,0,-5,0},{9,2,2,0,-5,0},{9,2,2,0,-5,0},{9,2,2,0,-5,0},{9,2,2,0,-5,0},{9,2,2,0,-5,0},{11,3,2,2,-5,0},{9,2,2,0,-5,0},
+{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},
+{10,2,1,1,5,-1},{10,2,1,1,5,-1},{7,1,1,0,5,0},{12,3,1,1,5,-1},{10,2,1,1,5,1},{10,2,1,1,5,1},{7,1,1,0,5,0},{12,3,1,1,5,1},
+{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{7,1,1,0,5,0},{11,3,3,0,5,0},{11,3,3,0,5,0},{11,4,4,0,5,0},{11,4,4,0,5,0},
+{9,2,2,0,5,0},{9,2,2,0,5,0},{9,2,2,0,5,0},{9,2,2,0,5,0},{9,2,2,0,5,0},{9,2,2,0,5,0},{11,3,2,2,5,0},{9,2,2,0,5,0},
+{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},
+{10,2,1,1,-6,-1},{10,2,1,1,-6,-1},{7,1,1,0,-6,0},{12,3,1,1,-6,-1},{10,2,1,1,-6,1},{10,2,1,1,-6,1},{7,1,1,0,-6,0},{12,3,1,1,-6,1},
+{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{7,1,1,0,-6,0},{11,3,3,0,-6,0},{11,3,3,0,-6,0},{11,4,4,0,-6,0},{11,4,4,0,-6,0},
+{9,2,2,0,-6,0},{9,2,2,0,-6,0},{9,2,2,0,-6,0},{9,2,2,0,-6,0},{9,2,2,0,-6,0},{9,2,2,0,-6,0},{11,3,2,2,-6,0},{9,2,2,0,-6,0},
+{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},
+{10,2,1,1,6,-1},{10,2,1,1,6,-1},{7,1,1,0,6,0},{12,3,1,1,6,-1},{10,2,1,1,6,1},{10,2,1,1,6,1},{7,1,1,0,6,0},{12,3,1,1,6,1},
+{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{7,1,1,0,6,0},{11,3,3,0,6,0},{11,3,3,0,6,0},{11,4,4,0,6,0},{11,4,4,0,6,0},
+{9,2,2,0,6,0},{9,2,2,0,6,0},{9,2,2,0,6,0},{9,2,2,0,6,0},{9,2,2,0,6,0},{9,2,2,0,6,0},{11,3,2,2,6,0},{9,2,2,0,6,0},
+{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},
+{10,2,1,1,-7,-1},{10,2,1,1,-7,-1},{7,1,1,0,-7,0},{12,3,1,1,-7,-1},{10,2,1,1,-7,1},{10,2,1,1,-7,1},{7,1,1,0,-7,0},{12,3,1,1,-7,1},
+{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{7,1,1,0,-7,0},{11,3,3,0,-7,0},{11,3,3,0,-7,0},{11,4,4,0,-7,0},{11,4,4,0,-7,0},
+{9,2,2,0,-7,0},{9,2,2,0,-7,0},{9,2,2,0,-7,0},{9,2,2,0,-7,0},{9,2,2,0,-7,0},{9,2,2,0,-7,0},{11,3,2,2,-7,0},{9,2,2,0,-7,0},
+{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},
+{10,2,1,1,7,-1},{10,2,1,1,7,-1},{7,1,1,0,7,0},{12,3,1,1,7,-1},{10,2,1,1,7,1},{10,2,1,1,7,1},{7,1,1,0,7,0},{12,3,1,1,7,1},
+{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{7,1,1,0,7,0},{11,3,3,0,7,0},{11,3,3,0,7,0},{11,4,4,0,7,0},{11,4,4,0,7,0},
+{9,2,2,0,7,0},{9,2,2,0,7,0},{9,2,2,0,7,0},{9,2,2,0,7,0},{9,2,2,0,7,0},{9,2,2,0,7,0},{11,3,2,2,7,0},{9,2,2,0,7,0},
+{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},
+{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},
+{10,2,1,1,-2,-2},{10,2,1,1,-2,-2},{5,1,1,0,-2,0},{12,3,1,1,-2,-2},{10,2,1,1,-2,2},{10,2,1,1,-2,2},{5,1,1,0,-2,0},{12,3,1,1,-2,2},
+{10,2,1,1,-2,-3},{10,2,1,1,-2,-3},{5,1,1,0,-2,0},{12,3,1,1,-2,-3},{10,2,1,1,-2,3},{10,2,1,1,-2,3},{5,1,1,0,-2,0},{12,3,1,1,-2,3},
+{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},{8,2,1,1,-2,-1},
+{8,2,1,1,-2,-1},{5,1,1,0,-2,0},{12,4,1,1,-2,-1},{12,5,1,1,-2,-1},{10,3,1,1,-2,-1},{10,3,1,1,-2,-1},{10,3,1,1,-2,-1},{10,3,1,1,-2,-1},
+{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},{8,2,1,1,-2,1},
+{8,2,1,1,-2,1},{5,1,1,0,-2,0},{12,4,1,1,-2,1},{12,5,1,1,-2,1},{10,3,1,1,-2,1},{10,3,1,1,-2,1},{10,3,1,1,-2,1},{10,3,1,1,-2,1},
+{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},{5,1,1,0,-2,0},
+{11,5,5,0,-2,0},{11,5,5,0,-2,0},{11,6,6,0,-2,0},{11,6,6,0,-2,0},{11,7,7,0,-2,0},{11,7,7,0,-2,0},{11,8,8,0,-2,0},{11,8,8,0,-2,0},
+{9,3,3,0,-2,0},{9,3,3,0,-2,0},{9,3,3,0,-2,0},{9,3,3,0,-2,0},{9,3,3,0,-2,0},{9,3,3,0,-2,0},{11,4,3,3,-2,0},{9,3,3,0,-2,0},
+{9,4,4,0,-2,0},{9,4,4,0,-2,0},{9,4,4,0,-2,0},{9,4,4,0,-2,0},{9,4,4,0,-2,0},{9,4,4,0,-2,0},{11,5,4,4,-2,0},{9,4,4,0,-2,0},
+{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},
+{10,3,2,2,-2,-1},{10,3,2,2,-2,-1},{7,2,2,0,-2,0},{12,4,2,2,-2,-1},{10,3,2,2,-2,1},{10,3,2,2,-2,1},{7,2,2,0,-2,0},{12,4,2,2,-2,1},
+{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{7,2,2,0,-2,0},{11,4,2,2,-2,0},{11,4,2,2,-2,0},{11,5,2,2,-2,0},{11,5,2,2,-2,0},
+{9,3,2,2,-2,0},{9,3,2,2,-2,0},{9,3,2,2,-2,0},{9,3,2,2,-2,0},{9,3,2,2,-2,0},{9,3,2,2,-2,0},{11,4,2,2,-2,0},{7,2,2,0,-2,0},
+{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},
+{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},
+{10,2,1,1,2,-2},{10,2,1,1,2,-2},{5,1,1,0,2,0},{12,3,1,1,2,-2},{10,2,1,1,2,2},{10,2,1,1,2,2},{5,1,1,0,2,0},{12,3,1,1,2,2},
+{10,2,1,1,2,-3},{10,2,1,1,2,-3},{5,1,1,0,2,0},{12,3,1,1,2,-3},{10,2,1,1,2,3},{10,2,1,1,2,3},{5,1,1,0,2,0},{12,3,1,1,2,3},
+{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},{8,2,1,1,2,-1},
+{8,2,1,1,2,-1},{5,1,1,0,2,0},{12,4,1,1,2,-1},{12,5,1,1,2,-1},{10,3,1,1,2,-1},{10,3,1,1,2,-1},{10,3,1,1,2,-1},{10,3,1,1,2,-1},
+{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},{8,2,1,1,2,1},
+{8,2,1,1,2,1},{5,1,1,0,2,0},{12,4,1,1,2,1},{12,5,1,1,2,1},{10,3,1,1,2,1},{10,3,1,1,2,1},{10,3,1,1,2,1},{10,3,1,1,2,1},
+{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},{5,1,1,0,2,0},
+{11,5,5,0,2,0},{11,5,5,0,2,0},{11,6,6,0,2,0},{11,6,6,0,2,0},{11,7,7,0,2,0},{11,7,7,0,2,0},{11,8,8,0,2,0},{11,8,8,0,2,0},
+{9,3,3,0,2,0},{9,3,3,0,2,0},{9,3,3,0,2,0},{9,3,3,0,2,0},{9,3,3,0,2,0},{9,3,3,0,2,0},{11,4,3,3,2,0},{9,3,3,0,2,0},
+{9,4,4,0,2,0},{9,4,4,0,2,0},{9,4,4,0,2,0},{9,4,4,0,2,0},{9,4,4,0,2,0},{9,4,4,0,2,0},{11,5,4,4,2,0},{9,4,4,0,2,0},
+{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},
+{10,3,2,2,2,-1},{10,3,2,2,2,-1},{7,2,2,0,2,0},{12,4,2,2,2,-1},{10,3,2,2,2,1},{10,3,2,2,2,1},{7,2,2,0,2,0},{12,4,2,2,2,1},
+{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{7,2,2,0,2,0},{11,4,2,2,2,0},{11,4,2,2,2,0},{11,5,2,2,2,0},{11,5,2,2,2,0},
+{9,3,2,2,2,0},{9,3,2,2,2,0},{9,3,2,2,2,0},{9,3,2,2,2,0},{9,3,2,2,2,0},{9,3,2,2,2,0},{11,4,2,2,2,0},{7,2,2,0,2,0},
+{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},
+{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},
+{10,2,1,1,-3,-2},{10,2,1,1,-3,-2},{5,1,1,0,-3,0},{12,3,1,1,-3,-2},{10,2,1,1,-3,2},{10,2,1,1,-3,2},{5,1,1,0,-3,0},{12,3,1,1,-3,2},
+{10,2,1,1,-3,-3},{10,2,1,1,-3,-3},{5,1,1,0,-3,0},{12,3,1,1,-3,-3},{10,2,1,1,-3,3},{10,2,1,1,-3,3},{5,1,1,0,-3,0},{12,3,1,1,-3,3},
+{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},{8,2,1,1,-3,-1},
+{8,2,1,1,-3,-1},{5,1,1,0,-3,0},{12,4,1,1,-3,-1},{12,5,1,1,-3,-1},{10,3,1,1,-3,-1},{10,3,1,1,-3,-1},{10,3,1,1,-3,-1},{10,3,1,1,-3,-1},
+{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},{8,2,1,1,-3,1},
+{8,2,1,1,-3,1},{5,1,1,0,-3,0},{12,4,1,1,-3,1},{12,5,1,1,-3,1},{10,3,1,1,-3,1},{10,3,1,1,-3,1},{10,3,1,1,-3,1},{10,3,1,1,-3,1},
+{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},{5,1,1,0,-3,0},
+{11,5,5,0,-3,0},{11,5,5,0,-3,0},{11,6,6,0,-3,0},{11,6,6,0,-3,0},{11,7,7,0,-3,0},{11,7,7,0,-3,0},{11,8,8,0,-3,0},{11,8,8,0,-3,0},
+{9,3,3,0,-3,0},{9,3,3,0,-3,0},{9,3,3,0,-3,0},{9,3,3,0,-3,0},{9,3,3,0,-3,0},{9,3,3,0,-3,0},{11,4,3,3,-3,0},{9,3,3,0,-3,0},
+{9,4,4,0,-3,0},{9,4,4,0,-3,0},{9,4,4,0,-3,0},{9,4,4,0,-3,0},{9,4,4,0,-3,0},{9,4,4,0,-3,0},{11,5,4,4,-3,0},{9,4,4,0,-3,0},
+{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},
+{10,3,2,2,-3,-1},{10,3,2,2,-3,-1},{7,2,2,0,-3,0},{12,4,2,2,-3,-1},{10,3,2,2,-3,1},{10,3,2,2,-3,1},{7,2,2,0,-3,0},{12,4,2,2,-3,1},
+{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{7,2,2,0,-3,0},{11,4,2,2,-3,0},{11,4,2,2,-3,0},{11,5,2,2,-3,0},{11,5,2,2,-3,0},
+{9,3,2,2,-3,0},{9,3,2,2,-3,0},{9,3,2,2,-3,0},{9,3,2,2,-3,0},{9,3,2,2,-3,0},{9,3,2,2,-3,0},{11,4,2,2,-3,0},{7,2,2,0,-3,0},
+{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},
+{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},
+{10,2,1,1,3,-2},{10,2,1,1,3,-2},{5,1,1,0,3,0},{12,3,1,1,3,-2},{10,2,1,1,3,2},{10,2,1,1,3,2},{5,1,1,0,3,0},{12,3,1,1,3,2},
+{10,2,1,1,3,-3},{10,2,1,1,3,-3},{5,1,1,0,3,0},{12,3,1,1,3,-3},{10,2,1,1,3,3},{10,2,1,1,3,3},{5,1,1,0,3,0},{12,3,1,1,3,3},
+{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},{8,2,1,1,3,-1},
+{8,2,1,1,3,-1},{5,1,1,0,3,0},{12,4,1,1,3,-1},{12,5,1,1,3,-1},{10,3,1,1,3,-1},{10,3,1,1,3,-1},{10,3,1,1,3,-1},{10,3,1,1,3,-1},
+{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},{8,2,1,1,3,1},
+{8,2,1,1,3,1},{5,1,1,0,3,0},{12,4,1,1,3,1},{12,5,1,1,3,1},{10,3,1,1,3,1},{10,3,1,1,3,1},{10,3,1,1,3,1},{10,3,1,1,3,1},
+{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},{5,1,1,0,3,0},
+{11,5,5,0,3,0},{11,5,5,0,3,0},{11,6,6,0,3,0},{11,6,6,0,3,0},{11,7,7,0,3,0},{11,7,7,0,3,0},{11,8,8,0,3,0},{11,8,8,0,3,0},
+{9,3,3,0,3,0},{9,3,3,0,3,0},{9,3,3,0,3,0},{9,3,3,0,3,0},{9,3,3,0,3,0},{9,3,3,0,3,0},{11,4,3,3,3,0},{9,3,3,0,3,0},
+{9,4,4,0,3,0},{9,4,4,0,3,0},{9,4,4,0,3,0},{9,4,4,0,3,0},{9,4,4,0,3,0},{9,4,4,0,3,0},{11,5,4,4,3,0},{9,4,4,0,3,0},
+{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},
+{10,3,2,2,3,-1},{10,3,2,2,3,-1},{7,2,2,0,3,0},{12,4,2,2,3,-1},{10,3,2,2,3,1},{10,3,2,2,3,1},{7,2,2,0,3,0},{12,4,2,2,3,1},
+{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{7,2,2,0,3,0},{11,4,2,2,3,0},{11,4,2,2,3,0},{11,5,2,2,3,0},{11,5,2,2,3,0},
+{9,3,2,2,3,0},{9,3,2,2,3,0},{9,3,2,2,3,0},{9,3,2,2,3,0},{9,3,2,2,3,0},{9,3,2,2,3,0},{11,4,2,2,3,0},{7,2,2,0,3,0},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{10,2,1,1,-1,-4},{10,2,1,1,-1,-4},{3,1,1,0,-1,0},{12,3,1,1,-1,-4},{10,2,1,1,-1,4},{10,2,1,1,-1,4},{3,1,1,0,-1,0},{12,3,1,1,-1,4},
+{10,2,1,1,-1,-5},{10,2,1,1,-1,-5},{3,1,1,0,-1,0},{12,3,1,1,-1,-5},{10,2,1,1,-1,5},{10,2,1,1,-1,5},{3,1,1,0,-1,0},{12,3,1,1,-1,5},
+{10,2,1,1,-1,-6},{10,2,1,1,-1,-6},{3,1,1,0,-1,0},{12,3,1,1,-1,-6},{10,2,1,1,-1,6},{10,2,1,1,-1,6},{3,1,1,0,-1,0},{12,3,1,1,-1,6},
+{10,2,1,1,-1,-7},{10,2,1,1,-1,-7},{3,1,1,0,-1,0},{12,3,1,1,-1,-7},{10,2,1,1,-1,7},{10,2,1,1,-1,7},{3,1,1,0,-1,0},{12,3,1,1,-1,7},
+{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},{8,2,1,1,-1,-2},
+{8,2,1,1,-1,-2},{3,1,1,0,-1,0},{12,4,1,1,-1,-2},{12,5,1,1,-1,-2},{10,3,1,1,-1,-2},{10,3,1,1,-1,-2},{10,3,1,1,-1,-2},{10,3,1,1,-1,-2},
+{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},{8,2,1,1,-1,2},
+{8,2,1,1,-1,2},{3,1,1,0,-1,0},{12,4,1,1,-1,2},{12,5,1,1,-1,2},{10,3,1,1,-1,2},{10,3,1,1,-1,2},{10,3,1,1,-1,2},{10,3,1,1,-1,2},
+{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},{8,2,1,1,-1,-3},
+{8,2,1,1,-1,-3},{3,1,1,0,-1,0},{12,4,1,1,-1,-3},{12,5,1,1,-1,-3},{10,3,1,1,-1,-3},{10,3,1,1,-1,-3},{10,3,1,1,-1,-3},{10,3,1,1,-1,-3},
+{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},{8,2,1,1,-1,3},
+{8,2,1,1,-1,3},{3,1,1,0,-1,0},{12,4,1,1,-1,3},{12,5,1,1,-1,3},{10,3,1,1,-1,3},{10,3,1,1,-1,3},{10,3,1,1,-1,3},{10,3,1,1,-1,3},
+{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},
+{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},
+{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},
+{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},
+{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{6,2,1,1,-1,-1},{12,6,1,1,-1,-1},{12,7,1,1,-1,-1},{12,8,1,1,-1,-1},{12,9,1,1,-1,-1},
+{10,4,1,1,-1,-1},{10,4,1,1,-1,-1},{10,4,1,1,-1,-1},{10,4,1,1,-1,-1},{10,5,1,1,-1,-1},{10,5,1,1,-1,-1},{10,5,1,1,-1,-1},{10,5,1,1,-1,-1},
+{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},
+{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},{8,3,1,1,-1,-1},
+{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},
+{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},
+{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},
+{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},
+{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{6,2,1,1,-1,1},{12,6,1,1,-1,1},{12,7,1,1,-1,1},{12,8,1,1,-1,1},{12,9,1,1,-1,1},
+{10,4,1,1,-1,1},{10,4,1,1,-1,1},{10,4,1,1,-1,1},{10,4,1,1,-1,1},{10,5,1,1,-1,1},{10,5,1,1,-1,1},{10,5,1,1,-1,1},{10,5,1,1,-1,1},
+{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},
+{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},{8,3,1,1,-1,1},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},{3,1,1,0,-1,0},
+{11,9,1,1,-1,0},{11,9,1,1,-1,0},{11,10,1,1,-1,0},{11,10,1,1,-1,0},{11,11,1,1,-1,0},{11,11,1,1,-1,0},{11,12,1,1,-1,0},{11,12,1,1,-1,0},
+{11,13,1,1,-1,0},{11,13,1,1,-1,0},{11,14,1,1,-1,0},{11,14,1,1,-1,0},{11,15,1,1,-1,0},{11,15,1,1,-1,0},{11,16,1,1,-1,0},{11,16,1,1,-1,0},
+{9,5,5,0,-1,0},{9,5,5,0,-1,0},{9,5,5,0,-1,0},{9,5,5,0,-1,0},{9,5,5,0,-1,0},{9,5,5,0,-1,0},{11,6,5,5,-1,0},{9,5,5,0,-1,0},
+{9,6,6,0,-1,0},{9,6,6,0,-1,0},{9,6,6,0,-1,0},{9,6,6,0,-1,0},{9,6,6,0,-1,0},{9,6,6,0,-1,0},{11,7,6,6,-1,0},{9,6,6,0,-1,0},
+{9,7,7,0,-1,0},{9,7,7,0,-1,0},{9,7,7,0,-1,0},{9,7,7,0,-1,0},{9,7,7,0,-1,0},{9,7,7,0,-1,0},{11,8,7,7,-1,0},{9,7,7,0,-1,0},
+{9,8,8,0,-1,0},{9,8,8,0,-1,0},{9,8,8,0,-1,0},{9,8,8,0,-1,0},{9,8,8,0,-1,0},{9,8,8,0,-1,0},{11,9,8,8,-1,0},{9,8,8,0,-1,0},
+{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},
+{10,4,3,3,-1,-1},{10,4,3,3,-1,-1},{7,3,3,0,-1,0},{12,5,3,3,-1,-1},{10,4,3,3,-1,1},{10,4,3,3,-1,1},{7,3,3,0,-1,0},{12,5,3,3,-1,1},
+{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{7,3,3,0,-1,0},{11,5,3,3,-1,0},{11,5,3,3,-1,0},{11,6,3,3,-1,0},{11,6,3,3,-1,0},
+{9,4,3,3,-1,0},{9,4,3,3,-1,0},{9,4,3,3,-1,0},{9,4,3,3,-1,0},{9,4,3,3,-1,0},{9,4,3,3,-1,0},{11,5,3,3,-1,0},{7,3,3,0,-1,0},
+{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},
+{10,5,4,4,-1,-1},{10,5,4,4,-1,-1},{7,4,4,0,-1,0},{12,6,4,4,-1,-1},{10,5,4,4,-1,1},{10,5,4,4,-1,1},{7,4,4,0,-1,0},{12,6,4,4,-1,1},
+{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{7,4,4,0,-1,0},{11,6,4,4,-1,0},{11,6,4,4,-1,0},{11,7,4,4,-1,0},{11,7,4,4,-1,0},
+{9,5,4,4,-1,0},{9,5,4,4,-1,0},{9,5,4,4,-1,0},{9,5,4,4,-1,0},{9,5,4,4,-1,0},{9,5,4,4,-1,0},{11,6,4,4,-1,0},{7,4,4,0,-1,0},
+{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},
+{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},
+{10,3,2,2,-1,-2},{10,3,2,2,-1,-2},{5,2,2,0,-1,0},{12,4,2,2,-1,-2},{10,3,2,2,-1,2},{10,3,2,2,-1,2},{5,2,2,0,-1,0},{12,4,2,2,-1,2},
+{10,3,2,2,-1,-3},{10,3,2,2,-1,-3},{5,2,2,0,-1,0},{12,4,2,2,-1,-3},{10,3,2,2,-1,3},{10,3,2,2,-1,3},{5,2,2,0,-1,0},{12,4,2,2,-1,3},
+{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},{8,3,2,2,-1,-1},
+{8,3,2,2,-1,-1},{5,2,2,0,-1,0},{12,5,2,2,-1,-1},{12,6,2,2,-1,-1},{10,4,2,2,-1,-1},{10,4,2,2,-1,-1},{10,4,2,2,-1,-1},{10,4,2,2,-1,-1},
+{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},{8,3,2,2,-1,1},
+{8,3,2,2,-1,1},{5,2,2,0,-1,0},{12,5,2,2,-1,1},{12,6,2,2,-1,1},{10,4,2,2,-1,1},{10,4,2,2,-1,1},{10,4,2,2,-1,1},{10,4,2,2,-1,1},
+{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},{5,2,2,0,-1,0},
+{11,6,2,2,-1,0},{11,6,2,2,-1,0},{11,7,2,2,-1,0},{11,7,2,2,-1,0},{11,8,2,2,-1,0},{11,8,2,2,-1,0},{11,9,2,2,-1,0},{11,9,2,2,-1,0},
+{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},
+{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},{9,5,2,2,-1,0},
+{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},
+{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},
+{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},{7,3,2,2,-1,0},
+{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{9,4,2,2,-1,0},{11,5,2,2,-1,0},{5,2,2,0,-1,0},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{10,2,1,1,1,-4},{10,2,1,1,1,-4},{3,1,1,0,1,0},{12,3,1,1,1,-4},{10,2,1,1,1,4},{10,2,1,1,1,4},{3,1,1,0,1,0},{12,3,1,1,1,4},
+{10,2,1,1,1,-5},{10,2,1,1,1,-5},{3,1,1,0,1,0},{12,3,1,1,1,-5},{10,2,1,1,1,5},{10,2,1,1,1,5},{3,1,1,0,1,0},{12,3,1,1,1,5},
+{10,2,1,1,1,-6},{10,2,1,1,1,-6},{3,1,1,0,1,0},{12,3,1,1,1,-6},{10,2,1,1,1,6},{10,2,1,1,1,6},{3,1,1,0,1,0},{12,3,1,1,1,6},
+{10,2,1,1,1,-7},{10,2,1,1,1,-7},{3,1,1,0,1,0},{12,3,1,1,1,-7},{10,2,1,1,1,7},{10,2,1,1,1,7},{3,1,1,0,1,0},{12,3,1,1,1,7},
+{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},{8,2,1,1,1,-2},
+{8,2,1,1,1,-2},{3,1,1,0,1,0},{12,4,1,1,1,-2},{12,5,1,1,1,-2},{10,3,1,1,1,-2},{10,3,1,1,1,-2},{10,3,1,1,1,-2},{10,3,1,1,1,-2},
+{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},{8,2,1,1,1,2},
+{8,2,1,1,1,2},{3,1,1,0,1,0},{12,4,1,1,1,2},{12,5,1,1,1,2},{10,3,1,1,1,2},{10,3,1,1,1,2},{10,3,1,1,1,2},{10,3,1,1,1,2},
+{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},{8,2,1,1,1,-3},
+{8,2,1,1,1,-3},{3,1,1,0,1,0},{12,4,1,1,1,-3},{12,5,1,1,1,-3},{10,3,1,1,1,-3},{10,3,1,1,1,-3},{10,3,1,1,1,-3},{10,3,1,1,1,-3},
+{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},{8,2,1,1,1,3},
+{8,2,1,1,1,3},{3,1,1,0,1,0},{12,4,1,1,1,3},{12,5,1,1,1,3},{10,3,1,1,1,3},{10,3,1,1,1,3},{10,3,1,1,1,3},{10,3,1,1,1,3},
+{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},
+{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},
+{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},
+{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},
+{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{6,2,1,1,1,-1},{12,6,1,1,1,-1},{12,7,1,1,1,-1},{12,8,1,1,1,-1},{12,9,1,1,1,-1},
+{10,4,1,1,1,-1},{10,4,1,1,1,-1},{10,4,1,1,1,-1},{10,4,1,1,1,-1},{10,5,1,1,1,-1},{10,5,1,1,1,-1},{10,5,1,1,1,-1},{10,5,1,1,1,-1},
+{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},
+{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},{8,3,1,1,1,-1},
+{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},
+{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},
+{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},
+{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},
+{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{6,2,1,1,1,1},{12,6,1,1,1,1},{12,7,1,1,1,1},{12,8,1,1,1,1},{12,9,1,1,1,1},
+{10,4,1,1,1,1},{10,4,1,1,1,1},{10,4,1,1,1,1},{10,4,1,1,1,1},{10,5,1,1,1,1},{10,5,1,1,1,1},{10,5,1,1,1,1},{10,5,1,1,1,1},
+{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},
+{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},{8,3,1,1,1,1},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},{3,1,1,0,1,0},
+{11,9,1,1,1,0},{11,9,1,1,1,0},{11,10,1,1,1,0},{11,10,1,1,1,0},{11,11,1,1,1,0},{11,11,1,1,1,0},{11,12,1,1,1,0},{11,12,1,1,1,0},
+{11,13,1,1,1,0},{11,13,1,1,1,0},{11,14,1,1,1,0},{11,14,1,1,1,0},{11,15,1,1,1,0},{11,15,1,1,1,0},{11,16,1,1,1,0},{11,16,1,1,1,0},
+{9,5,5,0,1,0},{9,5,5,0,1,0},{9,5,5,0,1,0},{9,5,5,0,1,0},{9,5,5,0,1,0},{9,5,5,0,1,0},{11,6,5,5,1,0},{9,5,5,0,1,0},
+{9,6,6,0,1,0},{9,6,6,0,1,0},{9,6,6,0,1,0},{9,6,6,0,1,0},{9,6,6,0,1,0},{9,6,6,0,1,0},{11,7,6,6,1,0},{9,6,6,0,1,0},
+{9,7,7,0,1,0},{9,7,7,0,1,0},{9,7,7,0,1,0},{9,7,7,0,1,0},{9,7,7,0,1,0},{9,7,7,0,1,0},{11,8,7,7,1,0},{9,7,7,0,1,0},
+{9,8,8,0,1,0},{9,8,8,0,1,0},{9,8,8,0,1,0},{9,8,8,0,1,0},{9,8,8,0,1,0},{9,8,8,0,1,0},{11,9,8,8,1,0},{9,8,8,0,1,0},
+{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},
+{10,4,3,3,1,-1},{10,4,3,3,1,-1},{7,3,3,0,1,0},{12,5,3,3,1,-1},{10,4,3,3,1,1},{10,4,3,3,1,1},{7,3,3,0,1,0},{12,5,3,3,1,1},
+{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{7,3,3,0,1,0},{11,5,3,3,1,0},{11,5,3,3,1,0},{11,6,3,3,1,0},{11,6,3,3,1,0},
+{9,4,3,3,1,0},{9,4,3,3,1,0},{9,4,3,3,1,0},{9,4,3,3,1,0},{9,4,3,3,1,0},{9,4,3,3,1,0},{11,5,3,3,1,0},{7,3,3,0,1,0},
+{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},
+{10,5,4,4,1,-1},{10,5,4,4,1,-1},{7,4,4,0,1,0},{12,6,4,4,1,-1},{10,5,4,4,1,1},{10,5,4,4,1,1},{7,4,4,0,1,0},{12,6,4,4,1,1},
+{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{7,4,4,0,1,0},{11,6,4,4,1,0},{11,6,4,4,1,0},{11,7,4,4,1,0},{11,7,4,4,1,0},
+{9,5,4,4,1,0},{9,5,4,4,1,0},{9,5,4,4,1,0},{9,5,4,4,1,0},{9,5,4,4,1,0},{9,5,4,4,1,0},{11,6,4,4,1,0},{7,4,4,0,1,0},
+{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},
+{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},
+{10,3,2,2,1,-2},{10,3,2,2,1,-2},{5,2,2,0,1,0},{12,4,2,2,1,-2},{10,3,2,2,1,2},{10,3,2,2,1,2},{5,2,2,0,1,0},{12,4,2,2,1,2},
+{10,3,2,2,1,-3},{10,3,2,2,1,-3},{5,2,2,0,1,0},{12,4,2,2,1,-3},{10,3,2,2,1,3},{10,3,2,2,1,3},{5,2,2,0,1,0},{12,4,2,2,1,3},
+{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},{8,3,2,2,1,-1},
+{8,3,2,2,1,-1},{5,2,2,0,1,0},{12,5,2,2,1,-1},{12,6,2,2,1,-1},{10,4,2,2,1,-1},{10,4,2,2,1,-1},{10,4,2,2,1,-1},{10,4,2,2,1,-1},
+{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},{8,3,2,2,1,1},
+{8,3,2,2,1,1},{5,2,2,0,1,0},{12,5,2,2,1,1},{12,6,2,2,1,1},{10,4,2,2,1,1},{10,4,2,2,1,1},{10,4,2,2,1,1},{10,4,2,2,1,1},
+{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},{5,2,2,0,1,0},
+{11,6,2,2,1,0},{11,6,2,2,1,0},{11,7,2,2,1,0},{11,7,2,2,1,0},{11,8,2,2,1,0},{11,8,2,2,1,0},{11,9,2,2,1,0},{11,9,2,2,1,0},
+{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},
+{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},{9,5,2,2,1,0},
+{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},
+{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},
+{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},{7,3,2,2,1,0},
+{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{9,4,2,2,1,0},{11,5,2,2,1,0},{5,2,2,0,1,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},{0,0,0,0,0,0},
+{12,32,32,0,0,0},{12,33,33,0,0,0},{12,34,34,0,0,0},{12,35,35,0,0,0},{12,36,36,0,0,0},{12,37,37,0,0,0},{12,38,38,0,0,0},{12,39,39,0,0,0},
+{12,40,40,0,0,0},{12,41,41,0,0,0},{12,42,42,0,0,0},{12,43,43,0,0,0},{12,44,44,0,0,0},{12,45,45,0,0,0},{12,46,46,0,0,0},{12,47,47,0,0,0},
+{12,48,48,0,0,0},{12,49,49,0,0,0},{12,50,50,0,0,0},{12,51,51,0,0,0},{12,52,52,0,0,0},{12,53,53,0,0,0},{12,54,54,0,0,0},{12,55,55,0,0,0},
+{12,56,56,0,0,0},{12,57,57,0,0,0},{12,58,58,0,0,0},{12,59,59,0,0,0},{12,60,60,0,0,0},{12,61,61,0,0,0},{12,62,62,0,0,0},{12,63,63,0,0,0},
+{10,16,16,0,0,0},{10,16,16,0,0,0},{10,16,16,0,0,0},{10,16,16,0,0,0},{10,17,17,0,0,0},{10,17,17,0,0,0},{10,17,17,0,0,0},{10,17,17,0,0,0},
+{10,18,18,0,0,0},{10,18,18,0,0,0},{10,18,18,0,0,0},{10,18,18,0,0,0},{10,19,19,0,0,0},{10,19,19,0,0,0},{10,19,19,0,0,0},{10,19,19,0,0,0},
+{10,20,20,0,0,0},{10,20,20,0,0,0},{10,20,20,0,0,0},{10,20,20,0,0,0},{10,21,21,0,0,0},{10,21,21,0,0,0},{10,21,21,0,0,0},{10,21,21,0,0,0},
+{10,22,22,0,0,0},{10,22,22,0,0,0},{10,22,22,0,0,0},{10,22,22,0,0,0},{10,23,23,0,0,0},{10,23,23,0,0,0},{10,23,23,0,0,0},{10,23,23,0,0,0},
+{10,24,24,0,0,0},{10,24,24,0,0,0},{10,24,24,0,0,0},{10,24,24,0,0,0},{10,25,25,0,0,0},{10,25,25,0,0,0},{10,25,25,0,0,0},{10,25,25,0,0,0},
+{10,26,26,0,0,0},{10,26,26,0,0,0},{10,26,26,0,0,0},{10,26,26,0,0,0},{10,27,27,0,0,0},{10,27,27,0,0,0},{10,27,27,0,0,0},{10,27,27,0,0,0},
+{10,28,28,0,0,0},{10,28,28,0,0,0},{10,28,28,0,0,0},{10,28,28,0,0,0},{10,29,29,0,0,0},{10,29,29,0,0,0},{10,29,29,0,0,0},{10,29,29,0,0,0},
+{10,30,30,0,0,0},{10,30,30,0,0,0},{10,30,30,0,0,0},{10,30,30,0,0,0},{10,31,31,0,0,0},{10,31,31,0,0,0},{10,31,31,0,0,0},{10,31,31,0,0,0},
+{8,8,8,0,0,0},{8,8,8,0,0,0},{8,8,8,0,0,0},{8,8,8,0,0,0},{11,9,8,8,0,-1},{8,8,8,0,0,0},{11,9,8,8,0,1},{8,8,8,0,0,0},
+{8,8,8,0,0,0},{8,8,8,0,0,0},{12,10,8,8,0,0},{12,11,8,8,0,0},{10,9,8,8,0,0},{10,9,8,8,0,0},{10,9,8,8,0,0},{8,8,8,0,0,0},
+{8,9,9,0,0,0},{8,9,9,0,0,0},{8,9,9,0,0,0},{8,9,9,0,0,0},{11,10,9,9,0,-1},{8,9,9,0,0,0},{11,10,9,9,0,1},{8,9,9,0,0,0},
+{8,9,9,0,0,0},{8,9,9,0,0,0},{12,11,9,9,0,0},{12,12,9,9,0,0},{10,10,9,9,0,0},{10,10,9,9,0,0},{10,10,9,9,0,0},{8,9,9,0,0,0},
+{8,10,10,0,0,0},{8,10,10,0,0,0},{8,10,10,0,0,0},{8,10,10,0,0,0},{11,11,10,10,0,-1},{8,10,10,0,0,0},{11,11,10,10,0,1},{8,10,10,0,0,0},
+{8,10,10,0,0,0},{8,10,10,0,0,0},{12,12,10,10,0,0},{12,13,10,10,0,0},{10,11,10,10,0,0},{10,11,10,10,0,0},{10,11,10,10,0,0},{8,10,10,0,0,0},
+{8,11,11,0,0,0},{8,11,11,0,0,0},{8,11,11,0,0,0},{8,11,11,0,0,0},{11,12,11,11,0,-1},{8,11,11,0,0,0},{11,12,11,11,0,1},{8,11,11,0,0,0},
+{8,11,11,0,0,0},{8,11,11,0,0,0},{12,13,11,11,0,0},{12,14,11,11,0,0},{10,12,11,11,0,0},{10,12,11,11,0,0},{10,12,11,11,0,0},{8,11,11,0,0,0},
+{8,12,12,0,0,0},{8,12,12,0,0,0},{8,12,12,0,0,0},{8,12,12,0,0,0},{11,13,12,12,0,-1},{8,12,12,0,0,0},{11,13,12,12,0,1},{8,12,12,0,0,0},
+{8,12,12,0,0,0},{8,12,12,0,0,0},{12,14,12,12,0,0},{12,15,12,12,0,0},{10,13,12,12,0,0},{10,13,12,12,0,0},{10,13,12,12,0,0},{8,12,12,0,0,0},
+{8,13,13,0,0,0},{8,13,13,0,0,0},{8,13,13,0,0,0},{8,13,13,0,0,0},{11,14,13,13,0,-1},{8,13,13,0,0,0},{11,14,13,13,0,1},{8,13,13,0,0,0},
+{8,13,13,0,0,0},{8,13,13,0,0,0},{12,15,13,13,0,0},{12,16,13,13,0,0},{10,14,13,13,0,0},{10,14,13,13,0,0},{10,14,13,13,0,0},{8,13,13,0,0,0},
+{8,14,14,0,0,0},{8,14,14,0,0,0},{8,14,14,0,0,0},{8,14,14,0,0,0},{11,15,14,14,0,-1},{8,14,14,0,0,0},{11,15,14,14,0,1},{8,14,14,0,0,0},
+{8,14,14,0,0,0},{8,14,14,0,0,0},{12,16,14,14,0,0},{12,17,14,14,0,0},{10,15,14,14,0,0},{10,15,14,14,0,0},{10,15,14,14,0,0},{8,14,14,0,0,0},
+{8,15,15,0,0,0},{8,15,15,0,0,0},{8,15,15,0,0,0},{8,15,15,0,0,0},{11,16,15,15,0,-1},{8,15,15,0,0,0},{11,16,15,15,0,1},{8,15,15,0,0,0},
+{8,15,15,0,0,0},{8,15,15,0,0,0},{12,17,15,15,0,0},{12,18,15,15,0,0},{10,16,15,15,0,0},{10,16,15,15,0,0},{10,16,15,15,0,0},{8,15,15,0,0,0},
+{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},
+{11,5,4,4,0,-2},{6,4,4,0,0,0},{11,5,4,4,0,2},{6,4,4,0,0,0},{11,5,4,4,0,-3},{6,4,4,0,0,0},{11,5,4,4,0,3},{6,4,4,0,0,0},
+{9,5,4,4,0,-1},{9,5,4,4,0,-1},{9,5,4,4,0,-1},{9,5,4,4,0,-1},{6,4,4,0,0,0},{6,4,4,0,0,0},{11,6,4,4,0,-1},{11,6,4,4,0,-1},
+{9,5,4,4,0,1},{9,5,4,4,0,1},{9,5,4,4,0,1},{9,5,4,4,0,1},{6,4,4,0,0,0},{6,4,4,0,0,0},{11,6,4,4,0,1},{11,6,4,4,0,1},
+{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{6,4,4,0,0,0},{12,8,4,4,0,0},{12,9,4,4,0,0},{12,10,4,4,0,0},{12,11,4,4,0,0},
+{10,6,4,4,0,0},{10,6,4,4,0,0},{10,6,4,4,0,0},{10,6,4,4,0,0},{10,7,4,4,0,0},{10,7,4,4,0,0},{10,7,4,4,0,0},{10,7,4,4,0,0},
+{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},
+{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{8,5,4,4,0,0},{10,6,4,4,0,0},{10,6,4,4,0,0},{10,6,4,4,0,0},{6,4,4,0,0,0},
+{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},
+{11,6,5,5,0,-2},{6,5,5,0,0,0},{11,6,5,5,0,2},{6,5,5,0,0,0},{11,6,5,5,0,-3},{6,5,5,0,0,0},{11,6,5,5,0,3},{6,5,5,0,0,0},
+{9,6,5,5,0,-1},{9,6,5,5,0,-1},{9,6,5,5,0,-1},{9,6,5,5,0,-1},{6,5,5,0,0,0},{6,5,5,0,0,0},{11,7,5,5,0,-1},{11,7,5,5,0,-1},
+{9,6,5,5,0,1},{9,6,5,5,0,1},{9,6,5,5,0,1},{9,6,5,5,0,1},{6,5,5,0,0,0},{6,5,5,0,0,0},{11,7,5,5,0,1},{11,7,5,5,0,1},
+{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{6,5,5,0,0,0},{12,9,5,5,0,0},{12,10,5,5,0,0},{12,11,5,5,0,0},{12,12,5,5,0,0},
+{10,7,5,5,0,0},{10,7,5,5,0,0},{10,7,5,5,0,0},{10,7,5,5,0,0},{10,8,5,5,0,0},{10,8,5,5,0,0},{10,8,5,5,0,0},{10,8,5,5,0,0},
+{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},
+{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{8,6,5,5,0,0},{10,7,5,5,0,0},{10,7,5,5,0,0},{10,7,5,5,0,0},{6,5,5,0,0,0},
+{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},
+{11,7,6,6,0,-2},{6,6,6,0,0,0},{11,7,6,6,0,2},{6,6,6,0,0,0},{11,7,6,6,0,-3},{6,6,6,0,0,0},{11,7,6,6,0,3},{6,6,6,0,0,0},
+{9,7,6,6,0,-1},{9,7,6,6,0,-1},{9,7,6,6,0,-1},{9,7,6,6,0,-1},{6,6,6,0,0,0},{6,6,6,0,0,0},{11,8,6,6,0,-1},{11,8,6,6,0,-1},
+{9,7,6,6,0,1},{9,7,6,6,0,1},{9,7,6,6,0,1},{9,7,6,6,0,1},{6,6,6,0,0,0},{6,6,6,0,0,0},{11,8,6,6,0,1},{11,8,6,6,0,1},
+{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{6,6,6,0,0,0},{12,10,6,6,0,0},{12,11,6,6,0,0},{12,12,6,6,0,0},{12,13,6,6,0,0},
+{10,8,6,6,0,0},{10,8,6,6,0,0},{10,8,6,6,0,0},{10,8,6,6,0,0},{10,9,6,6,0,0},{10,9,6,6,0,0},{10,9,6,6,0,0},{10,9,6,6,0,0},
+{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},
+{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{8,7,6,6,0,0},{10,8,6,6,0,0},{10,8,6,6,0,0},{10,8,6,6,0,0},{6,6,6,0,0,0},
+{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},
+{11,8,7,7,0,-2},{6,7,7,0,0,0},{11,8,7,7,0,2},{6,7,7,0,0,0},{11,8,7,7,0,-3},{6,7,7,0,0,0},{11,8,7,7,0,3},{6,7,7,0,0,0},
+{9,8,7,7,0,-1},{9,8,7,7,0,-1},{9,8,7,7,0,-1},{9,8,7,7,0,-1},{6,7,7,0,0,0},{6,7,7,0,0,0},{11,9,7,7,0,-1},{11,9,7,7,0,-1},
+{9,8,7,7,0,1},{9,8,7,7,0,1},{9,8,7,7,0,1},{9,8,7,7,0,1},{6,7,7,0,0,0},{6,7,7,0,0,0},{11,9,7,7,0,1},{11,9,7,7,0,1},
+{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{6,7,7,0,0,0},{12,11,7,7,0,0},{12,12,7,7,0,0},{12,13,7,7,0,0},{12,14,7,7,0,0},
+{10,9,7,7,0,0},{10,9,7,7,0,0},{10,9,7,7,0,0},{10,9,7,7,0,0},{10,10,7,7,0,0},{10,10,7,7,0,0},{10,10,7,7,0,0},{10,10,7,7,0,0},
+{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},
+{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{8,8,7,7,0,0},{10,9,7,7,0,0},{10,9,7,7,0,0},{10,9,7,7,0,0},{6,7,7,0,0,0},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{11,3,2,2,0,-4},{4,2,2,0,0,0},{11,3,2,2,0,4},{4,2,2,0,0,0},{11,3,2,2,0,-5},{4,2,2,0,0,0},{11,3,2,2,0,5},{4,2,2,0,0,0},
+{11,3,2,2,0,-6},{4,2,2,0,0,0},{11,3,2,2,0,6},{4,2,2,0,0,0},{11,3,2,2,0,-7},{4,2,2,0,0,0},{11,3,2,2,0,7},{4,2,2,0,0,0},
+{9,3,2,2,0,-2},{9,3,2,2,0,-2},{9,3,2,2,0,-2},{9,3,2,2,0,-2},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,-2},{11,4,2,2,0,-2},
+{9,3,2,2,0,2},{9,3,2,2,0,2},{9,3,2,2,0,2},{9,3,2,2,0,2},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,2},{11,4,2,2,0,2},
+{9,3,2,2,0,-3},{9,3,2,2,0,-3},{9,3,2,2,0,-3},{9,3,2,2,0,-3},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,-3},{11,4,2,2,0,-3},
+{9,3,2,2,0,3},{9,3,2,2,0,3},{9,3,2,2,0,3},{9,3,2,2,0,3},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,3},{11,4,2,2,0,3},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,5,2,2,0,-1},{11,5,2,2,0,-1},{11,6,2,2,0,-1},{11,6,2,2,0,-1},
+{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,5,2,2,0,1},{11,5,2,2,0,1},{11,6,2,2,0,1},{11,6,2,2,0,1},
+{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{12,10,2,2,0,0},{12,11,2,2,0,0},{12,12,2,2,0,0},{12,13,2,2,0,0},{12,14,2,2,0,0},{12,15,2,2,0,0},{12,16,2,2,0,0},{12,17,2,2,0,0},
+{10,6,2,2,0,0},{10,6,2,2,0,0},{10,6,2,2,0,0},{10,6,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},
+{10,8,2,2,0,0},{10,8,2,2,0,0},{10,8,2,2,0,0},{10,8,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},
+{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},
+{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},{6,3,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{10,5,2,2,0,0},{10,5,2,2,0,0},{10,5,2,2,0,0},{4,2,2,0,0,0},
+{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},
+{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},
+{11,4,3,3,0,-4},{4,3,3,0,0,0},{11,4,3,3,0,4},{4,3,3,0,0,0},{11,4,3,3,0,-5},{4,3,3,0,0,0},{11,4,3,3,0,5},{4,3,3,0,0,0},
+{11,4,3,3,0,-6},{4,3,3,0,0,0},{11,4,3,3,0,6},{4,3,3,0,0,0},{11,4,3,3,0,-7},{4,3,3,0,0,0},{11,4,3,3,0,7},{4,3,3,0,0,0},
+{9,4,3,3,0,-2},{9,4,3,3,0,-2},{9,4,3,3,0,-2},{9,4,3,3,0,-2},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,5,3,3,0,-2},{11,5,3,3,0,-2},
+{9,4,3,3,0,2},{9,4,3,3,0,2},{9,4,3,3,0,2},{9,4,3,3,0,2},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,5,3,3,0,2},{11,5,3,3,0,2},
+{9,4,3,3,0,-3},{9,4,3,3,0,-3},{9,4,3,3,0,-3},{9,4,3,3,0,-3},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,5,3,3,0,-3},{11,5,3,3,0,-3},
+{9,4,3,3,0,3},{9,4,3,3,0,3},{9,4,3,3,0,3},{9,4,3,3,0,3},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,5,3,3,0,3},{11,5,3,3,0,3},
+{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},
+{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},{7,4,3,3,0,-1},
+{7,4,3,3,0,-1},{7,4,3,3,0,-1},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,6,3,3,0,-1},{11,6,3,3,0,-1},{11,7,3,3,0,-1},{11,7,3,3,0,-1},
+{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},{9,5,3,3,0,-1},
+{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},
+{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},{7,4,3,3,0,1},
+{7,4,3,3,0,1},{7,4,3,3,0,1},{4,3,3,0,0,0},{4,3,3,0,0,0},{11,6,3,3,0,1},{11,6,3,3,0,1},{11,7,3,3,0,1},{11,7,3,3,0,1},
+{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},{9,5,3,3,0,1},
+{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},{4,3,3,0,0,0},
+{12,11,3,3,0,0},{12,12,3,3,0,0},{12,13,3,3,0,0},{12,14,3,3,0,0},{12,15,3,3,0,0},{12,16,3,3,0,0},{12,17,3,3,0,0},{12,18,3,3,0,0},
+{10,7,3,3,0,0},{10,7,3,3,0,0},{10,7,3,3,0,0},{10,7,3,3,0,0},{10,8,3,3,0,0},{10,8,3,3,0,0},{10,8,3,3,0,0},{10,8,3,3,0,0},
+{10,9,3,3,0,0},{10,9,3,3,0,0},{10,9,3,3,0,0},{10,9,3,3,0,0},{10,10,3,3,0,0},{10,10,3,3,0,0},{10,10,3,3,0,0},{10,10,3,3,0,0},
+{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},
+{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},
+{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},
+{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},{8,6,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},{6,4,3,3,0,0},
+{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},
+{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{8,5,3,3,0,0},{10,6,3,3,0,0},{10,6,3,3,0,0},{10,6,3,3,0,0},{4,3,3,0,0,0},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{11,2,1,1,0,-8},{2,1,1,0,0,0},{11,2,1,1,0,8},{2,1,1,0,0,0},{11,2,1,1,0,-9},{2,1,1,0,0,0},{11,2,1,1,0,9},{2,1,1,0,0,0},
+{11,2,1,1,0,-10},{2,1,1,0,0,0},{11,2,1,1,0,10},{2,1,1,0,0,0},{11,2,1,1,0,-11},{2,1,1,0,0,0},{11,2,1,1,0,11},{2,1,1,0,0,0},
+{11,2,1,1,0,-12},{2,1,1,0,0,0},{11,2,1,1,0,12},{2,1,1,0,0,0},{11,2,1,1,0,-13},{2,1,1,0,0,0},{11,2,1,1,0,13},{2,1,1,0,0,0},
+{11,2,1,1,0,-14},{2,1,1,0,0,0},{11,2,1,1,0,14},{2,1,1,0,0,0},{11,2,1,1,0,-15},{2,1,1,0,0,0},{11,2,1,1,0,15},{2,1,1,0,0,0},
+{9,2,1,1,0,-4},{9,2,1,1,0,-4},{9,2,1,1,0,-4},{9,2,1,1,0,-4},{9,2,1,1,0,-4},{2,1,1,0,0,0},{11,3,1,1,0,-4},{11,3,1,1,0,-4},
+{9,2,1,1,0,4},{9,2,1,1,0,4},{9,2,1,1,0,4},{9,2,1,1,0,4},{9,2,1,1,0,4},{2,1,1,0,0,0},{11,3,1,1,0,4},{11,3,1,1,0,4},
+{9,2,1,1,0,-5},{9,2,1,1,0,-5},{9,2,1,1,0,-5},{9,2,1,1,0,-5},{9,2,1,1,0,-5},{2,1,1,0,0,0},{11,3,1,1,0,-5},{11,3,1,1,0,-5},
+{9,2,1,1,0,5},{9,2,1,1,0,5},{9,2,1,1,0,5},{9,2,1,1,0,5},{9,2,1,1,0,5},{2,1,1,0,0,0},{11,3,1,1,0,5},{11,3,1,1,0,5},
+{9,2,1,1,0,-6},{9,2,1,1,0,-6},{9,2,1,1,0,-6},{9,2,1,1,0,-6},{9,2,1,1,0,-6},{2,1,1,0,0,0},{11,3,1,1,0,-6},{11,3,1,1,0,-6},
+{9,2,1,1,0,6},{9,2,1,1,0,6},{9,2,1,1,0,6},{9,2,1,1,0,6},{9,2,1,1,0,6},{2,1,1,0,0,0},{11,3,1,1,0,6},{11,3,1,1,0,6},
+{9,2,1,1,0,-7},{9,2,1,1,0,-7},{9,2,1,1,0,-7},{9,2,1,1,0,-7},{9,2,1,1,0,-7},{2,1,1,0,0,0},{11,3,1,1,0,-7},{11,3,1,1,0,-7},
+{9,2,1,1,0,7},{9,2,1,1,0,7},{9,2,1,1,0,7},{9,2,1,1,0,7},{9,2,1,1,0,7},{2,1,1,0,0,0},{11,3,1,1,0,7},{11,3,1,1,0,7},
+{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},
+{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},{7,2,1,1,0,-2},
+{7,2,1,1,0,-2},{7,2,1,1,0,-2},{2,1,1,0,0,0},{2,1,1,0,0,0},{11,4,1,1,0,-2},{11,4,1,1,0,-2},{11,5,1,1,0,-2},{11,5,1,1,0,-2},
+{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},{9,3,1,1,0,-2},
+{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},
+{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},{7,2,1,1,0,2},
+{7,2,1,1,0,2},{7,2,1,1,0,2},{2,1,1,0,0,0},{2,1,1,0,0,0},{11,4,1,1,0,2},{11,4,1,1,0,2},{11,5,1,1,0,2},{11,5,1,1,0,2},
+{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},{9,3,1,1,0,2},
+{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},
+{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},{7,2,1,1,0,-3},
+{7,2,1,1,0,-3},{7,2,1,1,0,-3},{2,1,1,0,0,0},{2,1,1,0,0,0},{11,4,1,1,0,-3},{11,4,1,1,0,-3},{11,5,1,1,0,-3},{11,5,1,1,0,-3},
+{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},{9,3,1,1,0,-3},
+{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},
+{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},{7,2,1,1,0,3},
+{7,2,1,1,0,3},{7,2,1,1,0,3},{2,1,1,0,0,0},{2,1,1,0,0,0},{11,4,1,1,0,3},{11,4,1,1,0,3},{11,5,1,1,0,3},{11,5,1,1,0,3},
+{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},{9,3,1,1,0,3},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},{5,2,1,1,0,-1},
+{11,6,1,1,0,-1},{11,6,1,1,0,-1},{11,7,1,1,0,-1},{11,7,1,1,0,-1},{11,8,1,1,0,-1},{11,8,1,1,0,-1},{11,9,1,1,0,-1},{11,9,1,1,0,-1},
+{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},{9,4,1,1,0,-1},
+{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},{9,5,1,1,0,-1},
+{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},
+{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},
+{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},
+{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},{7,3,1,1,0,-1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},{5,2,1,1,0,1},
+{11,6,1,1,0,1},{11,6,1,1,0,1},{11,7,1,1,0,1},{11,7,1,1,0,1},{11,8,1,1,0,1},{11,8,1,1,0,1},{11,9,1,1,0,1},{11,9,1,1,0,1},
+{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},{9,4,1,1,0,1},
+{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},{9,5,1,1,0,1},
+{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},
+{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},
+{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},
+{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},{7,3,1,1,0,1},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},{2,1,1,0,0,0},
+{12,17,1,1,0,0},{12,18,1,1,0,0},{12,19,1,1,0,0},{12,20,1,1,0,0},{12,21,1,1,0,0},{12,22,1,1,0,0},{12,23,1,1,0,0},{12,24,1,1,0,0},
+{12,25,1,1,0,0},{12,26,1,1,0,0},{12,27,1,1,0,0},{12,28,1,1,0,0},{12,29,1,1,0,0},{12,30,1,1,0,0},{12,31,1,1,0,0},{12,32,1,1,0,0},
+{10,9,1,1,0,0},{10,9,1,1,0,0},{10,9,1,1,0,0},{10,9,1,1,0,0},{10,10,1,1,0,0},{10,10,1,1,0,0},{10,10,1,1,0,0},{10,10,1,1,0,0},
+{10,11,1,1,0,0},{10,11,1,1,0,0},{10,11,1,1,0,0},{10,11,1,1,0,0},{10,12,1,1,0,0},{10,12,1,1,0,0},{10,12,1,1,0,0},{10,12,1,1,0,0},
+{10,13,1,1,0,0},{10,13,1,1,0,0},{10,13,1,1,0,0},{10,13,1,1,0,0},{10,14,1,1,0,0},{10,14,1,1,0,0},{10,14,1,1,0,0},{10,14,1,1,0,0},
+{10,15,1,1,0,0},{10,15,1,1,0,0},{10,15,1,1,0,0},{10,15,1,1,0,0},{10,16,1,1,0,0},{10,16,1,1,0,0},{10,16,1,1,0,0},{10,16,1,1,0,0},
+{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},
+{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},{8,5,1,1,0,0},
+{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},
+{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},{8,6,1,1,0,0},
+{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},
+{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},{8,7,1,1,0,0},
+{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},
+{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},{8,8,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},{6,3,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},{6,4,1,1,0,0},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{11,3,2,2,0,-4},{4,2,2,0,0,0},{11,3,2,2,0,4},{4,2,2,0,0,0},{11,3,2,2,0,-5},{4,2,2,0,0,0},{11,3,2,2,0,5},{4,2,2,0,0,0},
+{11,3,2,2,0,-6},{4,2,2,0,0,0},{11,3,2,2,0,6},{4,2,2,0,0,0},{11,3,2,2,0,-7},{4,2,2,0,0,0},{11,3,2,2,0,7},{4,2,2,0,0,0},
+{9,3,2,2,0,-2},{9,3,2,2,0,-2},{9,3,2,2,0,-2},{9,3,2,2,0,-2},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,-2},{11,4,2,2,0,-2},
+{9,3,2,2,0,2},{9,3,2,2,0,2},{9,3,2,2,0,2},{9,3,2,2,0,2},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,2},{11,4,2,2,0,2},
+{9,3,2,2,0,-3},{9,3,2,2,0,-3},{9,3,2,2,0,-3},{9,3,2,2,0,-3},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,-3},{11,4,2,2,0,-3},
+{9,3,2,2,0,3},{9,3,2,2,0,3},{9,3,2,2,0,3},{9,3,2,2,0,3},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,4,2,2,0,3},{11,4,2,2,0,3},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},{7,3,2,2,0,-1},
+{7,3,2,2,0,-1},{7,3,2,2,0,-1},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,5,2,2,0,-1},{11,5,2,2,0,-1},{11,6,2,2,0,-1},{11,6,2,2,0,-1},
+{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},{9,4,2,2,0,-1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},{7,3,2,2,0,1},
+{7,3,2,2,0,1},{7,3,2,2,0,1},{4,2,2,0,0,0},{4,2,2,0,0,0},{11,5,2,2,0,1},{11,5,2,2,0,1},{11,6,2,2,0,1},{11,6,2,2,0,1},
+{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},{9,4,2,2,0,1},
+{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},{4,2,2,0,0,0},
+{12,10,2,2,0,0},{12,11,2,2,0,0},{12,12,2,2,0,0},{12,13,2,2,0,0},{12,14,2,2,0,0},{12,15,2,2,0,0},{12,16,2,2,0,0},{12,17,2,2,0,0},
+{10,6,2,2,0,0},{10,6,2,2,0,0},{10,6,2,2,0,0},{10,6,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},{10,7,2,2,0,0},
+{10,8,2,2,0,0},{10,8,2,2,0,0},{10,8,2,2,0,0},{10,8,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},{10,9,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},
+{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},{8,4,2,2,0,0},
+{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},
+{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},{8,5,2,2,0,0},
+{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},
+{11,4,3,3,0,-2},{6,3,3,0,0,0},{11,4,3,3,0,2},{6,3,3,0,0,0},{11,4,3,3,0,-3},{6,3,3,0,0,0},{11,4,3,3,0,3},{6,3,3,0,0,0},
+{9,4,3,3,0,-1},{9,4,3,3,0,-1},{9,4,3,3,0,-1},{9,4,3,3,0,-1},{6,3,3,0,0,0},{6,3,3,0,0,0},{11,5,3,3,0,-1},{11,5,3,3,0,-1},
+{9,4,3,3,0,1},{9,4,3,3,0,1},{9,4,3,3,0,1},{9,4,3,3,0,1},{6,3,3,0,0,0},{6,3,3,0,0,0},{11,5,3,3,0,1},{11,5,3,3,0,1},
+{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{6,3,3,0,0,0},{12,7,3,3,0,0},{12,8,3,3,0,0},{12,9,3,3,0,0},{12,10,3,3,0,0},
+{10,5,3,3,0,0},{10,5,3,3,0,0},{10,5,3,3,0,0},{10,5,3,3,0,0},{10,6,3,3,0,0},{10,6,3,3,0,0},{10,6,3,3,0,0},{10,6,3,3,0,0},
+{8,4,4,0,0,0},{8,4,4,0,0,0},{8,4,4,0,0,0},{8,4,4,0,0,0},{11,5,4,4,0,-1},{8,4,4,0,0,0},{11,5,4,4,0,1},{8,4,4,0,0,0},
+{8,4,4,0,0,0},{8,4,4,0,0,0},{12,6,4,4,0,0},{12,7,4,4,0,0},{10,5,5,0,0,0},{10,5,5,0,0,0},{10,5,5,0,0,0},{12,6,6,0,0,0},
 };
 
-//Two-symbol AC decode step. One 12-bit lookup decodes the next symbol exactly as GolombLookupLut does and, when the
-//following symbol also fits in the same 12 bits (and its single-symbol decode does not depend on any unseen bit),
-//that one too, so the parse and the written coefficients/flags are identical to two VMX_PAIR_AC_STEP calls.
-//Callers only use it while P < n - 64: a first symbol advances P by at most 63, so the second one still starts
-//inside the plane, exactly where a second single step would have started.
-//When there is no second symbol, value2/zeros2 are 0, so it writes a 0 to the not yet decoded position P (harmless)
-//and leaves P unchanged.
-#define VMX_PAIR_AC_STEP2(D, P, C, F) { \
-	buffer_t p0 = P; \
-	GolombLookup2 l = GolombLookup2Lut[(D.TempRead >> (D.BitsLeft - 12)) & 0xFFF]; \
-	if (l.count) \
-	{ \
-		F[p0 >> 6] = 1; \
-		D.BitsLeft -= l.length; \
-		C[p0] = l.value1; \
-		buffer_t p1 = p0 + (buffer_t)l.zeros1; \
-		C[p1] = l.value2; \
-		F[((l.count & 2) ? p1 : p0) >> 6] = 1; \
-		P = p1 + (buffer_t)l.zeros2; \
-		RELOADBITS(D); \
-	} \
-	else { \
-		VMX_PAIR_AC_STEP(D, P, C, F); \
-	} \
+#if defined(_MSC_VER)
+#define VMX_COLD_NOINLINE __declspec(noinline)
+#else
+#define VMX_COLD_NOINLINE __attribute__((noinline, cold))
+#endif
+
+#if defined(_MSC_VER)
+#define VMX_FORCEINLINE __forceinline
+#define VMX_UNLIKELY(x) (x)
+#else
+#define VMX_FORCEINLINE __attribute__((always_inline)) inline
+#define VMX_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#endif
+
+static VMX_FORCEINLINE uint64_t VMX_LoadBE64(const BYTE* p)
+{
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+	return VMX_BUFFERSWAP(v);
+}
+
+// Branchless MSB-aligned refill (Variant 4B):
+// Precondition: 0 <= bitsLeft <= 63, top bitsLeft bits of bitbuf valid, lower bits zeroed or pre-ORed from ptr.
+// Postcondition: 56 <= bitsLeft <= 63, logical bit position (ptr - start) * 8 - bitsLeft unchanged.
+static VMX_FORCEINLINE void VMX_RefillLeft(const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft)
+{
+	uint64_t raw = VMX_LoadBE64(ptr);
+	bitbuf |= (raw >> bitsLeft);
+	ptr += (63u - bitsLeft) >> 3;
+	bitsLeft |= 56u;
+}
+
+static VMX_FORCEINLINE void VMX_InitAcLeft(const VMX_SLICE_DATA& d, const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft)
+{
+	uint32_t consumed = (uint32_t)(VMX_BITSSIZE - d.BitsLeft);
+	ptr = d.StreamPos + (consumed >> 3);
+	uint32_t sub = consumed & 7u;
+	bitbuf = 0;
+	bitsLeft = 0;
+	VMX_RefillLeft(ptr, bitbuf, bitsLeft);
+	if (sub) { bitbuf <<= sub; bitsLeft -= sub; }
+}
+
+static VMX_FORCEINLINE VMX_SLICE_DATA VMX_FinishAcLeft(VMX_SLICE_DATA d, const BYTE* ptr, uint32_t bitsLeft, buffer_t termsToDecode)
+{
+	uint32_t rewind = (termsToDecode > 0 && termsToDecode < 64) ? (uint32_t)GolombZeroCodeLut[termsToDecode].length : 0u;
+	const BYTE* nextPos = ptr - ((bitsLeft + rewind) >> 3);
+	if (nextPos < d.Stream) nextPos = d.Stream;
+	d.StreamPos = const_cast<BYTE*>(nextPos);
+	d.BitsLeft = VMX_BITSSIZE;
+	memcpy(&d.TempRead, d.StreamPos, sizeof(buffer_t));
+	d.TempRead = VMX_BUFFERSWAP(d.TempRead);
+	return d;
+}
+
+struct VMX_AcLeftState
+{
+	const BYTE* ptr;
+	uint64_t bitbuf;
+	uint32_t bitsLeft;
+	buffer_t P;
+};
+
+// Cold Exp-Golomb escape for AC codes not covered by the 12-bit LUT (values |v|>=32 or zero runs >=64).
+// Takes state via a temporary struct ONLY on the cold path so hot loop variables are never address-taken.
+static VMX_COLD_NOINLINE void VMX_PairAcEscape(VMX_AcLeftState* st, short* C, BYTE* F)
+{
+	const BYTE* ptr = st->ptr;
+	uint64_t bitbuf = st->bitbuf;
+	uint32_t bitsLeft = st->bitsLeft;
+	buffer_t P = st->P;
+	VMX_RefillLeft(ptr, bitbuf, bitsLeft);
+	F[P >> 6] = 1;
+	uint64_t top = bitbuf;
+	if ((int64_t)top < 0)
+	{
+		if ((int64_t)(top << 1) < 0)
+		{
+			bitbuf <<= 2;
+			bitsLeft -= 2;
+			P += 1;
+		}
+		else
+		{
+			uint64_t rem = top << 2;
+			uint32_t bc = (uint32_t)__lzcnt64(rem);
+			if (bc > 24u) bc = 24u;
+			uint32_t nb = bc + 2u;
+			uint64_t val = (rem << bc) >> (64u - nb);
+			uint32_t tot = 2u + bc + nb;
+			bitbuf <<= tot;
+			bitsLeft -= tot;
+			P += (buffer_t)val;
+		}
+	}
+	else
+	{
+		uint64_t rem = top << 1;
+		uint32_t bc = (uint32_t)__lzcnt64(rem);
+		if (bc > 24u) bc = 24u;
+		uint32_t nb = bc + 2u;
+		uint64_t val = (rem << bc) >> (64u - nb);
+		uint32_t tot = 1u + bc + nb;
+		bitbuf <<= tot;
+		bitsLeft -= tot;
+		C[P] = (short)GetIntFrom2MagSign((val - 1));
+		P += 1;
+	}
+	st->ptr = ptr;
+	st->bitbuf = bitbuf;
+	st->bitsLeft = bitsLeft;
+	st->P = P;
+}
+
+static VMX_FORCEINLINE void VMX_CallEscape(const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft, buffer_t& P, short* C, BYTE* F)
+{
+	VMX_AcLeftState st = { ptr, bitbuf, bitsLeft, P };
+	VMX_PairAcEscape(&st, C, F);
+	ptr = st.ptr;
+	bitbuf = st.bitbuf;
+	bitsLeft = st.bitsLeft;
+	P = st.P;
+}
+
+static VMX_FORCEINLINE void VMX_PairAcStep1Left(const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft, buffer_t& P, short* C, BYTE* F)
+{
+	VMX_RefillLeft(ptr, bitbuf, bitsLeft);
+	GolombLookup l = GolombLookupLut[bitbuf >> 52];
+	if (l.length)
+	{
+		F[P >> 6] = 1;
+		bitbuf <<= l.length;
+		bitsLeft -= l.length;
+		C[P] = l.value;
+		P += (buffer_t)l.zeros;
+	}
+	else
+	{
+		VMX_CallEscape(ptr, bitbuf, bitsLeft, P, C, F);
+	}
+}
+
+static VMX_FORCEINLINE uint64_t VMX_LoadLut2Word(uint32_t idx)
+{
+	uint64_t w;
+	memcpy(&w, &GolombLookup2Lut[idx], sizeof(w));
+	return w;
+}
+
+// Branchless MSB-aligned DC Exp-Golomb decoder (zero LUT, zero data-dependent branches).
+// Handles all DC deltas (0 and +-1..+-32767) uniformly in ~8 cycles with 0% branch mispredictions.
+static VMX_FORCEINLINE short VMX_DecodeDcOneLeft(const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft, int dcScale)
+{
+	VMX_RefillLeft(ptr, bitbuf, bitsLeft);
+	const bool isZero = ((int64_t)bitbuf < 0);
+	const uint64_t rem = bitbuf << 1;
+	uint32_t bc = (uint32_t)__lzcnt64(rem);
+	if (VMX_UNLIKELY(bc > 24u)) bc = 24u;
+	const uint32_t nb = bc + 2u;
+	const uint64_t val = (rem << bc) >> (64u - nb);
+	const uint32_t tot = isZero ? 2u : (3u + bc + bc);
+	bitbuf <<= tot;
+	bitsLeft -= tot;
+	const int32_t mag = (int32_t)(val >> 1);
+	const int32_t sign = (int32_t)(val & 1u) - 1;
+	const int32_t raw = isZero ? 0 : ((mag ^ sign) - sign);
+	return static_cast<short>(raw * dcScale);
+}
+
+// Decode two consecutive DC coefficients (with running dcPred).
+static VMX_FORCEINLINE void VMX_DecodeDcPairLeft(const BYTE*& ptr, uint64_t& bitbuf, uint32_t& bitsLeft, int dcScale, int& dcPred, short& dcA, short& dcB)
+{
+	short d0 = VMX_DecodeDcOneLeft(ptr, bitbuf, bitsLeft, dcScale);
+	d0 = static_cast<short>(d0 + dcPred);
+	dcPred = d0;
+	dcA = d0;
+	short d1 = VMX_DecodeDcOneLeft(ptr, bitbuf, bitsLeft, dcScale);
+	d1 = static_cast<short>(d1 + dcPred);
+	dcPred = d1;
+	dcB = d1;
 }
 
 //AVX-512 F/BW/VL/DQ with OS support for the ZMM state: the four-block IDCT is used only where the CPU has it.
@@ -4227,29 +4586,179 @@ static bool VMX_DetectAVX512()
 #endif
 }
 
+static constexpr size_t VMX_SCRATCH_FLAGS_OFF = 8192;
+
 struct VMX_PairScratch
 {
+	BYTE* Raw[2] = { nullptr, nullptr };
 	short* Coef[2] = { nullptr, nullptr };
 	BYTE* Flags[2] = { nullptr, nullptr };
 	int Blocks = 0;
-	~VMX_PairScratch() { for (int i = 0; i < 2; i++) { if (Coef[i]) _mm_free(Coef[i]); if (Flags[i]) _mm_free(Flags[i]); } }
+	~VMX_PairScratch() { for (int i = 0; i < 2; i++) { if (Raw[i]) _mm_free(Raw[i]); } }
 	void Ensure(int blocks)
 	{
 		if (blocks <= Blocks) return;
 		for (int i = 0; i < 2; i++)
 		{
-			if (Coef[i]) _mm_free(Coef[i]);
-			if (Flags[i]) _mm_free(Flags[i]);
-			Coef[i] = (short*)_mm_malloc((size_t)blocks * 64 * sizeof(short), 64);
-			Flags[i] = (BYTE*)_mm_malloc((size_t)blocks + 64, 64);
+			if (Raw[i]) _mm_free(Raw[i]);
+			size_t total = VMX_SCRATCH_FLAGS_OFF + (size_t)blocks * 64 * sizeof(short);
+			Raw[i] = (BYTE*)_mm_malloc(total, 64);
 			//Zero once at allocation: the tail clears every block it touches, so the
 			//buffers stay zero between calls without a per-call memset.
-			memset(Coef[i], 0, (size_t)blocks * 64 * sizeof(short));
-			memset(Flags[i], 0, (size_t)blocks + 64);
+			memset(Raw[i], 0, total);
+			Flags[i] = Raw[i];
+			Coef[i] = (short*)(Raw[i] + VMX_SCRATCH_FLAGS_OFF);
 		}
 		Blocks = blocks;
 	}
 };
+
+// Two-slice lockstep AC decode with left-aligned branchless refill (Variant 4B).
+// Unrolls four 2-symbol lookups per refill (max 48 bits consumed <= 56 guaranteed valid).
+// Flags live at fixed displacement -VMX_SCRATCH_FLAGS_OFF before Coef to keep all state in GPRs.
+static void VMX_DecodeAcPairLeft256(VMX_SLICE_DATA& dA, VMX_SLICE_DATA& dB, int blocks, short* cA, short* cB)
+{
+	const BYTE* ptrA; uint64_t bufA; uint32_t leftA;
+	const BYTE* ptrB; uint64_t bufB; uint32_t leftB;
+	VMX_InitAcLeft(dA, ptrA, bufA, leftA);
+	VMX_InitAcLeft(dB, ptrB, bufB, leftB);
+
+	const buffer_t n = (buffer_t)blocks * 64;
+	const buffer_t n64 = (n > 64) ? n - 64 : 0;
+	const buffer_t n256 = (n > 256) ? n - 256 : 0;
+	buffer_t pA = 0;
+	buffer_t pB = 0;
+
+#define VMX_APPLY_LUT2_W(buf, left, P, C, w) do { \
+	uint32_t _len = (uint8_t)(w); \
+	(buf) <<= _len; \
+	(left) -= _len; \
+	BYTE* _f = (BYTE*)(C) - VMX_SCRATCH_FLAGS_OFF; \
+	buffer_t _p = (P); \
+	_f[_p >> 6] = 1; \
+	(C)[_p] = (int16_t)((w) >> 32); \
+	(C)[_p + (uint8_t)((w) >> 16)] = (int16_t)((w) >> 48); \
+	_f[(_p + (uint8_t)((w) >> 24)) >> 6] = 1; \
+	(P) = _p + (uint8_t)((w) >> 8); \
+} while (0)
+
+#define VMX_PAIR_STEP_BOTH() \
+	{ \
+		uint64_t _wA = VMX_LoadLut2Word((uint32_t)(bufA >> 52)); \
+		uint64_t _wB = VMX_LoadLut2Word((uint32_t)(bufB >> 52)); \
+		if (VMX_UNLIKELY(((uint8_t)_wA == 0) | ((uint8_t)_wB == 0))) { \
+			if ((uint8_t)_wA) VMX_APPLY_LUT2_W(bufA, leftA, pA, cA, _wA); \
+			else VMX_CallEscape(ptrA, bufA, leftA, pA, cA, (BYTE*)cA - VMX_SCRATCH_FLAGS_OFF); \
+			if ((uint8_t)_wB) VMX_APPLY_LUT2_W(bufB, leftB, pB, cB, _wB); \
+			else VMX_CallEscape(ptrB, bufB, leftB, pB, cB, (BYTE*)cB - VMX_SCRATCH_FLAGS_OFF); \
+			continue; \
+		} \
+		VMX_APPLY_LUT2_W(bufA, leftA, pA, cA, _wA); \
+		VMX_APPLY_LUT2_W(bufB, leftB, pB, cB, _wB); \
+	}
+
+	while (pA < n256 && pB < n256)
+	{
+		VMX_RefillLeft(ptrA, bufA, leftA);
+		VMX_RefillLeft(ptrB, bufB, leftB);
+		VMX_PAIR_STEP_BOTH();
+		VMX_PAIR_STEP_BOTH();
+		VMX_PAIR_STEP_BOTH();
+		VMX_PAIR_STEP_BOTH();
+	}
+
+	BYTE* fA = (BYTE*)cA - VMX_SCRATCH_FLAGS_OFF;
+	BYTE* fB = (BYTE*)cB - VMX_SCRATCH_FLAGS_OFF;
+	while (pA < n64 && pB < n64)
+	{
+		VMX_RefillLeft(ptrA, bufA, leftA);
+		VMX_RefillLeft(ptrB, bufB, leftB);
+		uint64_t wA = VMX_LoadLut2Word((uint32_t)(bufA >> 52));
+		uint64_t wB = VMX_LoadLut2Word((uint32_t)(bufB >> 52));
+		if ((uint8_t)wA) VMX_APPLY_LUT2_W(bufA, leftA, pA, cA, wA);
+		else VMX_CallEscape(ptrA, bufA, leftA, pA, cA, fA);
+		if ((uint8_t)wB) VMX_APPLY_LUT2_W(bufB, leftB, pB, cB, wB);
+		else VMX_CallEscape(ptrB, bufB, leftB, pB, cB, fB);
+	}
+	while (pA < n && pB < n)
+	{
+		VMX_PairAcStep1Left(ptrA, bufA, leftA, pA, cA, fA);
+		VMX_PairAcStep1Left(ptrB, bufB, leftB, pB, cB, fB);
+	}
+	while (pA < n256)
+	{
+		VMX_RefillLeft(ptrA, bufA, leftA);
+		for (int u = 0; u < 4; u++)
+		{
+			uint64_t w = VMX_LoadLut2Word((uint32_t)(bufA >> 52));
+			if (VMX_UNLIKELY((uint8_t)w == 0)) { VMX_CallEscape(ptrA, bufA, leftA, pA, cA, fA); break; }
+			VMX_APPLY_LUT2_W(bufA, leftA, pA, cA, w);
+		}
+	}
+	while (pB < n256)
+	{
+		VMX_RefillLeft(ptrB, bufB, leftB);
+		for (int u = 0; u < 4; u++)
+		{
+			uint64_t w = VMX_LoadLut2Word((uint32_t)(bufB >> 52));
+			if (VMX_UNLIKELY((uint8_t)w == 0)) { VMX_CallEscape(ptrB, bufB, leftB, pB, cB, fB); break; }
+			VMX_APPLY_LUT2_W(bufB, leftB, pB, cB, w);
+		}
+	}
+	while (pA < n64)
+	{
+		VMX_RefillLeft(ptrA, bufA, leftA);
+		uint64_t w = VMX_LoadLut2Word((uint32_t)(bufA >> 52));
+		if ((uint8_t)w) VMX_APPLY_LUT2_W(bufA, leftA, pA, cA, w);
+		else VMX_CallEscape(ptrA, bufA, leftA, pA, cA, fA);
+	}
+	while (pB < n64)
+	{
+		VMX_RefillLeft(ptrB, bufB, leftB);
+		uint64_t w = VMX_LoadLut2Word((uint32_t)(bufB >> 52));
+		if ((uint8_t)w) VMX_APPLY_LUT2_W(bufB, leftB, pB, cB, w);
+		else VMX_CallEscape(ptrB, bufB, leftB, pB, cB, fB);
+	}
+	while (pA < n) VMX_PairAcStep1Left(ptrA, bufA, leftA, pA, cA, fA);
+	while (pB < n) VMX_PairAcStep1Left(ptrB, bufB, leftB, pB, cB, fB);
+
+	dA = VMX_FinishAcLeft(dA, ptrA, leftA, pA - n);
+	dB = VMX_FinishAcLeft(dB, ptrB, leftB, pB - n);
+}
+
+static void VMX_DecodeAcSingleLeft256(VMX_SLICE_DATA& d, int blocks, short* c)
+{
+	const BYTE* ptr; uint64_t buf; uint32_t left;
+	VMX_InitAcLeft(d, ptr, buf, left);
+	const buffer_t n = (buffer_t)blocks * 64;
+	const buffer_t n64 = (n > 64) ? n - 64 : 0;
+	const buffer_t n256 = (n > 256) ? n - 256 : 0;
+	buffer_t p = 0;
+	BYTE* f = (BYTE*)c - VMX_SCRATCH_FLAGS_OFF;
+
+	while (p < n256)
+	{
+		VMX_RefillLeft(ptr, buf, left);
+		for (int u = 0; u < 4; u++)
+		{
+			uint64_t w = VMX_LoadLut2Word((uint32_t)(buf >> 52));
+			if (VMX_UNLIKELY((uint8_t)w == 0)) { VMX_CallEscape(ptr, buf, left, p, c, f); break; }
+			VMX_APPLY_LUT2_W(buf, left, p, c, w);
+		}
+	}
+	while (p < n64)
+	{
+		VMX_RefillLeft(ptr, buf, left);
+		uint64_t w = VMX_LoadLut2Word((uint32_t)(buf >> 52));
+		if ((uint8_t)w) VMX_APPLY_LUT2_W(buf, left, p, c, w);
+		else VMX_CallEscape(ptr, buf, left, p, c, f);
+	}
+	while (p < n) VMX_PairAcStep1Left(ptr, buf, left, p, c, f);
+#undef VMX_PAIR_STEP_BOTH
+#undef VMX_APPLY_LUT2_W
+
+	d = VMX_FinishAcLeft(d, ptr, left, p - n);
+}
 
 static inline void VMX_ClearCoefBlock256(short* block)
 {
@@ -4263,9 +4772,6 @@ static inline void VMX_ClearCoefBlock256(short* block)
 template<bool USE512>
 static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
 	VMX_PLANE plane = *pPlane;
 	int height = VMX_SLICE_HEIGHT;
 	int shift = 0;
@@ -4273,8 +4779,10 @@ static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 	char* pDst = (char*)(plane.Data + s->Offset[plane.Index]);
 	int stride = plane.Stride;
 	int dcPred = 0;
-	int dcshift = instance->DCShift;
+	const int dcScale = 1 << instance->DCShift;
 	VMX_SLICE_DATA dataDC = s->DC;
+	const BYTE* dcPtr; uint64_t dcBuf; uint32_t dcLeft;
+	VMX_InitAcLeft(dataDC, dcPtr, dcBuf, dcLeft);
 	unsigned short* matrix256 = instance->DecodeMatrix256;
 	unsigned short* matrix128 = instance->DecodeMatrix;
 	short* blk = coef;
@@ -4288,24 +4796,8 @@ static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 #if defined(__GNUC__) || defined(__clang__)
 			if (USE512 && x + 16 < stride && (f[0] & f[1] & f[2] & f[3]))
 			{
-				for (int z = 0; z < 4; z++)
-				{
-					short* cb = blk + z * 64;
-					GETBIT(dataDC, b);
-					if (b)
-					{
-						GETBIT(dataDC, b);
-					}
-					else {
-						GETZEROS(dataDC, bc);
-						bc += 2;
-						GETBITS(dataDC, bc, val);
-						cb[0] = GetIntFrom2MagSign((val - 1));
-						cb[0] = static_cast<short>(static_cast<int>(cb[0]) * (1 << dcshift));
-					}
-					cb[0] += dcPred;
-					dcPred = cb[0];
-				}
+				VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, blk[0], blk[64]);
+				VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, blk[128], blk[192]);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_512(blk, matrix256, (BYTE*)pDst, stride, shift);
 				//All four flags are set, so all four blocks are cleared (see the lazy clear below).
 				const __m256i zero4 = _mm256_setzero_si256();
@@ -4321,50 +4813,33 @@ static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 				continue;
 			}
 #endif
+			short dcA, dcB;
+			VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, dcA, dcB);
 			short* TempBlockA = blk;
 			short* TempBlockB = blk + 64;
-			short* CurrentBlock = TempBlockA;
-			for (int z = 0; z < 2; z++)
-			{
-				GETBIT(dataDC, b);
-				if (b)
-				{
-					GETBIT(dataDC, b);
-				}
-				else {
-					GETZEROS(dataDC, bc);
-					bc += 2;
-					GETBITS(dataDC, bc, val);
-					CurrentBlock[0] = GetIntFrom2MagSign((val - 1));
-					CurrentBlock[0] = static_cast<short>(static_cast<int>(CurrentBlock[0]) * (1 << dcshift));
-				}
-				CurrentBlock[0] += dcPred;
-				dcPred = CurrentBlock[0];
-				CurrentBlock = TempBlockB;
-			}
 			if (f[0] == 0 && f[1] == 0)
 			{
-				VMX_BROADCAST_DC_PAIR_8X8(TempBlockA[0], TempBlockB[0], (BYTE*)pDst, stride, shift);
-				TempBlockA[0] = 0;
-				TempBlockB[0] = 0;
+				VMX_BROADCAST_DC_PAIR_8X8(dcA, dcB, (BYTE*)pDst, stride, shift);
 			}
 			else if (f[0] == 0)
 			{
+				TempBlockB[0] = dcB;
 				_mm256_zeroupper();
-				VMX_BROADCAST_DC_8X8_INL(TempBlockA[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_INL(dcA, (BYTE*)pDst, stride, shift);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockB, matrix128, (BYTE*)pDst + 8, stride, shift);
-				TempBlockA[0] = 0;
 				VMX_ClearCoefBlock256(TempBlockB);
 			}
 			else if (f[1] == 0)
 			{
+				TempBlockA[0] = dcA;
 				_mm256_zeroupper();
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlockA, matrix128, (BYTE*)pDst, stride, shift);
-				VMX_BROADCAST_DC_8X8_INL(TempBlockB[0], (BYTE*)pDst + 8, stride, shift);
+				VMX_BROADCAST_DC_8X8_INL(dcB, (BYTE*)pDst + 8, stride, shift);
 				VMX_ClearCoefBlock256(TempBlockA);
-				TempBlockB[0] = 0;
 			}
 			else {
+				TempBlockA[0] = dcA;
+				TempBlockB[0] = dcB;
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_256(TempBlockA, TempBlockB, matrix256, (BYTE*)pDst, stride, shift);
 				VMX_ClearCoefBlock256(TempBlockA);
 				VMX_ClearCoefBlock256(TempBlockB);
@@ -4377,11 +4852,9 @@ static void VMX_DecodePlaneTail256T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 		}
 		pDst += (7 * stride);
 	}
-	REWINDOVERREAD(dataAC);
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
+	(void)termsToDecode;
 	s->AC = dataAC;
-	s->DC = dataDC;
+	s->DC = VMX_FinishAcLeft(dataDC, dcPtr, dcLeft, 0);
 }
 
 //On an AVX-512 host, only pay for the per-pair four-block check when most blocks in the
@@ -4444,34 +4917,14 @@ void VMX_DecodePlanePairInternal256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, V
 
 	VMX_SLICE_DATA dA = sA->AC;
 	VMX_SLICE_DATA dB = sB->AC;
-	buffer_t n = (buffer_t)blocks * 64;
-	buffer_t pA = 0;
-	buffer_t pB = 0;
-	const buffer_t n2 = (n > 64) ? n - 64 : 0;
-	while (pA < n2 && pB < n2)
-	{
-		VMX_PAIR_AC_STEP2(dA, pA, cA, fA);
-		VMX_PAIR_AC_STEP2(dB, pB, cB, fB);
-	}
-	while (pA < n && pB < n)
-	{
-		VMX_PAIR_AC_STEP(dA, pA, cA, fA);
-		VMX_PAIR_AC_STEP(dB, pB, cB, fB);
-	}
-	while (pA < n2) VMX_PAIR_AC_STEP2(dA, pA, cA, fA);
-	while (pB < n2) VMX_PAIR_AC_STEP2(dB, pB, cB, fB);
-	while (pA < n) VMX_PAIR_AC_STEP(dA, pA, cA, fA);
-	while (pB < n) VMX_PAIR_AC_STEP(dB, pB, cB, fB);
+	VMX_DecodeAcPairLeft256(dA, dB, blocks, cA, cB);
 
-	VMX_DecodePlaneTail256(instance, pPlane, sA, dA, pA - n, cA, fA);
-	VMX_DecodePlaneTail256(instance, pPlane, sB, dB, pB - n, cB, fB);
+	VMX_DecodePlaneTail256(instance, pPlane, sA, dA, 0, cA, fA);
+	VMX_DecodePlaneTail256(instance, pPlane, sB, dB, 0, cB, fB);
 }
 template<bool USE512>
 static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
 	VMX_PLANE plane = *pPlane;
 	int height = VMX_SLICE_HEIGHT;
 	int shift = 0;
@@ -4479,8 +4932,10 @@ static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane
 	char* pDst = (char*)(plane.Data + s->Offset16[plane.Index]);
 	int stride = plane.Stride * 2;
 	int dcPred = 0;
-	int dcshift = instance->DCShift;
+	const int dcScale = 1 << instance->DCShift;
 	VMX_SLICE_DATA dataDC = s->DC;
+	const BYTE* dcPtr; uint64_t dcBuf; uint32_t dcLeft;
+	VMX_InitAcLeft(dataDC, dcPtr, dcBuf, dcLeft);
 	unsigned short* matrix256 = instance->DecodeMatrix256;
 	unsigned short* matrix128 = instance->DecodeMatrix;
 	short* blk = coef;
@@ -4492,24 +4947,8 @@ static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane
 #if defined(__GNUC__) || defined(__clang__)
 			if (USE512 && x + 32 < stride && (f[0] & f[1] & f[2] & f[3]))
 			{
-				for (int z = 0; z < 4; z++)
-				{
-					short* cb = blk + z * 64;
-					GETBIT(dataDC, b);
-					if (b)
-					{
-						GETBIT(dataDC, b);
-					}
-					else {
-						GETZEROS(dataDC, bc);
-						bc += 2;
-						GETBITS(dataDC, bc, val);
-						cb[0] = GetIntFrom2MagSign((val - 1));
-						cb[0] = static_cast<short>(static_cast<int>(cb[0]) * (1 << dcshift));
-					}
-					cb[0] += dcPred;
-					dcPred = cb[0];
-				}
+				VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, blk[0], blk[64]);
+				VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, blk[128], blk[192]);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_512_16(blk, matrix256, (BYTE*)pDst, stride, shift);
 				const __m256i zero4 = _mm256_setzero_si256();
 				for (int k = 0; k < 16; k++) _mm256_store_si256((__m256i*)(blk + k * 16), zero4);
@@ -4524,50 +4963,33 @@ static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane
 				continue;
 			}
 #endif
+			short dcA, dcB;
+			VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, dcA, dcB);
 			short* TempBlockA = blk;
 			short* TempBlockB = blk + 64;
-			short* CurrentBlock = TempBlockA;
-			for (int z = 0; z < 2; z++)
-			{
-				GETBIT(dataDC, b);
-				if (b)
-				{
-					GETBIT(dataDC, b);
-				}
-				else {
-					GETZEROS(dataDC, bc);
-					bc += 2;
-					GETBITS(dataDC, bc, val);
-					CurrentBlock[0] = GetIntFrom2MagSign((val - 1));
-					CurrentBlock[0] = static_cast<short>(static_cast<int>(CurrentBlock[0]) * (1 << dcshift));
-				}
-				CurrentBlock[0] += dcPred;
-				dcPred = CurrentBlock[0];
-				CurrentBlock = TempBlockB;
-			}
 			if (f[0] == 0 && f[1] == 0)
 			{
-				VMX_BROADCAST_DC_PAIR_8X8_16(TempBlockA[0], TempBlockB[0], (BYTE*)pDst, stride, shift);
-				TempBlockA[0] = 0;
-				TempBlockB[0] = 0;
+				VMX_BROADCAST_DC_PAIR_8X8_16(dcA, dcB, (BYTE*)pDst, stride, shift);
 			}
 			else if (f[0] == 0)
 			{
+				TempBlockB[0] = dcB;
 				_mm256_zeroupper();
-				VMX_BROADCAST_DC_8X8_128_16(TempBlockA[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_128_16(dcA, (BYTE*)pDst, stride, shift);
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(TempBlockB, matrix128, (BYTE*)pDst + 16, stride, shift);
-				TempBlockA[0] = 0;
 				VMX_ClearCoefBlock256(TempBlockB);
 			}
 			else if (f[1] == 0)
 			{
+				TempBlockA[0] = dcA;
 				_mm256_zeroupper();
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(TempBlockA, matrix128, (BYTE*)pDst, stride, shift);
-				VMX_BROADCAST_DC_8X8_128_16(TempBlockB[0], (BYTE*)pDst + 16, stride, shift);
+				VMX_BROADCAST_DC_8X8_128_16(dcB, (BYTE*)pDst + 16, stride, shift);
 				VMX_ClearCoefBlock256(TempBlockA);
-				TempBlockB[0] = 0;
 			}
 			else {
+				TempBlockA[0] = dcA;
+				TempBlockB[0] = dcB;
 				VMX_ZIG_INVQUANTIZE_IDCT_8X8_256_16(TempBlockA, TempBlockB, matrix256, (BYTE*)pDst, stride, shift);
 				VMX_ClearCoefBlock256(TempBlockA);
 				VMX_ClearCoefBlock256(TempBlockB);
@@ -4580,11 +5002,9 @@ static void VMX_DecodePlaneTail256_16T(VMX_INSTANCE* instance, VMX_PLANE* pPlane
 		}
 		pDst += (7 * stride);
 	}
-	REWINDOVERREAD(dataAC);
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
+	(void)termsToDecode;
 	s->AC = dataAC;
-	s->DC = dataDC;
+	s->DC = VMX_FinishAcLeft(dataDC, dcPtr, dcLeft, 0);
 }
 
 static void VMX_DecodePlaneTail256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_SLICE_DATA dataAC, buffer_t termsToDecode, short* coef, BYTE* flags)
@@ -4611,27 +5031,10 @@ void VMX_DecodePlanePairInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane
 
 	VMX_SLICE_DATA dA = sA->AC;
 	VMX_SLICE_DATA dB = sB->AC;
-	buffer_t n = (buffer_t)blocks * 64;
-	buffer_t pA = 0;
-	buffer_t pB = 0;
-	const buffer_t n2 = (n > 64) ? n - 64 : 0;
-	while (pA < n2 && pB < n2)
-	{
-		VMX_PAIR_AC_STEP2(dA, pA, cA, fA);
-		VMX_PAIR_AC_STEP2(dB, pB, cB, fB);
-	}
-	while (pA < n && pB < n)
-	{
-		VMX_PAIR_AC_STEP(dA, pA, cA, fA);
-		VMX_PAIR_AC_STEP(dB, pB, cB, fB);
-	}
-	while (pA < n2) VMX_PAIR_AC_STEP2(dA, pA, cA, fA);
-	while (pB < n2) VMX_PAIR_AC_STEP2(dB, pB, cB, fB);
-	while (pA < n) VMX_PAIR_AC_STEP(dA, pA, cA, fA);
-	while (pB < n) VMX_PAIR_AC_STEP(dB, pB, cB, fB);
+	VMX_DecodeAcPairLeft256(dA, dB, blocks, cA, cB);
 
-	VMX_DecodePlaneTail256_16(instance, pPlane, sA, dA, pA - n, cA, fA);
-	VMX_DecodePlaneTail256_16(instance, pPlane, sB, dB, pB - n, cB, fB);
+	VMX_DecodePlaneTail256_16(instance, pPlane, sA, dA, 0, cA, fA);
+	VMX_DecodePlaneTail256_16(instance, pPlane, sB, dB, 0, cB, fB);
 }
 
 static void VMX_DecodePlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -4644,13 +5047,9 @@ static void VMX_DecodePlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, 
 	BYTE* f = scratch.Flags[0];
 
 	VMX_SLICE_DATA d = s->AC;
-	buffer_t n = (buffer_t)blocks * 64;
-	buffer_t p = 0;
-	const buffer_t n2 = (n > 64) ? n - 64 : 0;
-	while (p < n2) VMX_PAIR_AC_STEP2(d, p, c, f);
-	while (p < n) VMX_PAIR_AC_STEP(d, p, c, f);
+	VMX_DecodeAcSingleLeft256(d, blocks, c);
 
-	VMX_DecodePlaneTail256(instance, pPlane, s, d, p - n, c, f);
+	VMX_DecodePlaneTail256(instance, pPlane, s, d, 0, c, f);
 }
 
 static void VMX_DecodePlaneSingle256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -4663,18 +5062,60 @@ static void VMX_DecodePlaneSingle256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlan
 	BYTE* f = scratch.Flags[0];
 
 	VMX_SLICE_DATA d = s->AC;
-	buffer_t n = (buffer_t)blocks * 64;
-	buffer_t p = 0;
-	const buffer_t n2 = (n > 64) ? n - 64 : 0;
-	while (p < n2) VMX_PAIR_AC_STEP2(d, p, c, f);
-	while (p < n) VMX_PAIR_AC_STEP(d, p, c, f);
+	VMX_DecodeAcSingleLeft256(d, blocks, c);
 
-	VMX_DecodePlaneTail256_16(instance, pPlane, s, d, p - n, c, f);
+	VMX_DecodePlaneTail256_16(instance, pPlane, s, d, 0, c, f);
 }
 
 void VMX_DecodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_DecodePlaneSingle256_16(instance, pPlane, s);
+}
+
+void VMX_DecodePlanePreview256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
+{
+	VMX_PLANE plane = *pPlane;
+	int stride = plane.Stride;
+	int width = plane.Stride >> 3;
+	int height = VMX_SLICE_HEIGHT >> 3;
+	int shift = (plane.Index == 0 || plane.Index == 3) ? 128 : 0;
+
+	char* pDst = (char*)(plane.Data + (s->Offset[plane.Index] >> 3));
+	int dcPred = 0;
+	const int dcScale = 1 << instance->DCShift;
+	VMX_SLICE_DATA dataDC = s->DC;
+	const BYTE* dcPtr; uint64_t dcBuf; uint32_t dcLeft;
+	VMX_InitAcLeft(dataDC, dcPtr, dcBuf, dcLeft);
+
+	for (int y = 0; y < height; y++)
+	{
+		char* dst = pDst;
+		int x = 0;
+		for (; x + 1 < width; x += 2)
+		{
+			short dcA, dcB;
+			VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, dcA, dcB);
+			short tA = static_cast<short>(dcA + 4);
+			tA = static_cast<short>((tA >> 3) + shift);
+			short tB = static_cast<short>(dcB + 4);
+			tB = static_cast<short>((tB >> 3) + shift);
+			dst[0] = (char)tA;
+			dst[1] = (char)tB;
+			dst += 2;
+		}
+		for (; x < width; x++)
+		{
+			short dc = VMX_DecodeDcOneLeft(dcPtr, dcBuf, dcLeft, dcScale);
+			dc = static_cast<short>(dc + dcPred);
+			dcPred = dc;
+			dc = static_cast<short>(dc + 4);
+			dc = static_cast<short>((dc >> 3) + shift);
+			dst[0] = (char)dc;
+			dst += 1;
+		}
+		pDst += stride;
+	}
+	s->DC = VMX_FinishAcLeft(dataDC, dcPtr, dcLeft, 0);
 }
 
 
@@ -4684,36 +5125,36 @@ void VMX_DecodePlaneInternal256_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 // Only used when instance->avx2 is set, which already guarantees width % 32 == 0.
 //===========================================================================
 
-// Per-pixel 16-bit Y in natural order for 16 pixels held in two 8-pixel vectors.
-static inline __m256i VMX_RGBToY16_256(__m256i m0, __m256i m1, __m256i cY)
+// Per-pixel 16-bit Y in permuted-lane order [px 0-3, 8-11 | px 4-7, 12-15] (defers cross-lane permute to final pack).
+static VMX_FORCEINLINE __m256i VMX_RGBToY16_Raw256(__m256i m0, __m256i m1, __m256i cY, __m256i signBit, __m256i offY)
 {
-	const __m256i signBit = _mm256_set1_epi8(-128);
 	m0 = _mm256_maddubs_epi16(cY, _mm256_xor_si256(m0, signBit));
 	m1 = _mm256_maddubs_epi16(cY, _mm256_xor_si256(m1, signBit));
 	__m256i y = _mm256_hadd_epi16(m0, m1); //px 0-3,8-11 | 4-7,12-15
-	//32384 includes 8-bit rounding, the Y offset, and the 128*220 centering correction.
-	y = _mm256_add_epi16(y, _mm256_set1_epi16(32384));
-	y = _mm256_srli_epi16(y, 8);
-	return _mm256_permute4x64_epi64(y, _MM_SHUFFLE(3, 1, 2, 0)); //px 0-15
+	y = _mm256_add_epi16(y, offY);
+	return _mm256_srli_epi16(y, 8);
 }
 
-// Per-pixel 16-bit U or V (without +128 offset) in natural order for 16 pixels.
-static inline __m256i VMX_RGBToUV16_256(__m256i m0, __m256i m1, __m256i c)
+// Per-pixel 16-bit U or V (without +128 offset) in permuted-lane order [px 0-3, 8-11 | px 4-7, 12-15].
+// Adjacent pixel pairs (0,1), (2,3), (4,5), ... stay within the same 128-bit lane for horizontal subsampling.
+static VMX_FORCEINLINE __m256i VMX_RGBToUV16_Raw256(__m256i m0, __m256i m1, __m256i c, __m256i off128)
 {
 	m0 = _mm256_maddubs_epi16(m0, c);
 	m1 = _mm256_maddubs_epi16(m1, c);
 	__m256i u = _mm256_hadd_epi16(m0, m1);
-	u = _mm256_add_epi16(u, _mm256_set1_epi16(128));
-	u = _mm256_srai_epi16(u, 8);
-	return _mm256_permute4x64_epi64(u, _MM_SHUFFLE(3, 1, 2, 0));
+	u = _mm256_add_epi16(u, off128);
+	return _mm256_srai_epi16(u, 8);
 }
 
-void VMX_BGRAToYUV4224_256(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ByteBGRXVec* colorTables)
+template<bool HAS_ALPHA>
+static void VMX_BGRAToYUV4224_256T(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ByteBGRXVec* colorTables)
 {
 	const __m256i cY = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)&colorTables[0]));
 	const __m256i cU = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)&colorTables[1]));
 	const __m256i cV = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)&colorTables[2]));
 	const __m256i dwordOrder = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+	const __m256i signBit = _mm256_set1_epi8(-128);
+	const __m256i offY = _mm256_set1_epi16(32384);
 	const __m256i off128 = _mm256_set1_epi16(128);
 	// Gathers the alpha byte of each of the 4 pixels in a lane into dword slot k of that lane.
 	const __m256i aShuf0 = _mm256_setr_epi8(3, 7, 11, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 3, 7, 11, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
@@ -4737,26 +5178,27 @@ void VMX_BGRAToYUV4224_256(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY,
 			__m256i m3 = _mm256_loadu_si256((const __m256i*)(s + 96));
 			s += 128;
 
-			__m256i y01 = VMX_RGBToY16_256(m0, m1, cY);
-			__m256i y23 = VMX_RGBToY16_256(m2, m3, cY);
-			__m256i yb = _mm256_packus_epi16(y01, y23); //px 0-7,16-23 | 8-15,24-31
-			yb = _mm256_permute4x64_epi64(yb, _MM_SHUFFLE(3, 1, 2, 0));
+			__m256i y01 = VMX_RGBToY16_Raw256(m0, m1, cY, signBit, offY);
+			__m256i y23 = VMX_RGBToY16_Raw256(m2, m3, cY, signBit, offY);
+			__m256i yb = _mm256_packus_epi16(y01, y23); //dwords: 0..3, 8..11, 16..19, 24..27 | 4..7, 12..15, 20..23, 28..31
+			yb = _mm256_permutevar8x32_epi32(yb, dwordOrder);
 			_mm256_storeu_si256((__m256i*)pY, yb);
 
-			__m256i u01 = VMX_RGBToUV16_256(m0, m1, cU);
-			__m256i u23 = VMX_RGBToUV16_256(m2, m3, cU);
-			__m256i v01 = VMX_RGBToUV16_256(m0, m1, cV);
-			__m256i v23 = VMX_RGBToUV16_256(m2, m3, cV);
-			__m256i u = _mm256_hadd_epi16(u01, u23); //c 0-3,8-11 | 4-7,12-15
+			__m256i u01 = VMX_RGBToUV16_Raw256(m0, m1, cU, off128);
+			__m256i u23 = VMX_RGBToUV16_Raw256(m2, m3, cU, off128);
+			__m256i v01 = VMX_RGBToUV16_Raw256(m0, m1, cV, off128);
+			__m256i v23 = VMX_RGBToUV16_Raw256(m2, m3, cV, off128);
+			__m256i u = _mm256_hadd_epi16(u01, u23); //c 0,1,4,5,8,9,12,13 | 2,3,6,7,10,11,14,15
 			__m256i v = _mm256_hadd_epi16(v01, v23);
 			u = _mm256_add_epi16(_mm256_srai_epi16(u, 1), off128);
 			v = _mm256_add_epi16(_mm256_srai_epi16(v, 1), off128);
 			__m256i uv = _mm256_packus_epi16(u, v);
-			uv = _mm256_permutevar8x32_epi32(uv, dwordOrder); //U c0-15 | V c0-15
-			_mm_storeu_si128((__m128i*)pU, _mm256_castsi256_si128(uv));
-			_mm_storeu_si128((__m128i*)pV, _mm256_extracti128_si256(uv, 1));
+			__m128i uvLo = _mm256_castsi256_si128(uv);
+			__m128i uvHi = _mm256_extracti128_si256(uv, 1);
+			_mm_storeu_si128((__m128i*)pU, _mm_unpacklo_epi16(uvLo, uvHi));
+			_mm_storeu_si128((__m128i*)pV, _mm_unpackhi_epi16(uvLo, uvHi));
 
-			if (pA)
+			if (HAS_ALPHA)
 			{
 				__m256i a = _mm256_or_si256(
 					_mm256_or_si256(_mm256_shuffle_epi8(m0, aShuf0), _mm256_shuffle_epi8(m1, aShuf1)),
@@ -4773,35 +5215,45 @@ void VMX_BGRAToYUV4224_256(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY,
 		pDstY += iStrideY;
 		pDstU += iStrideU;
 		pDstV += iStrideV;
-		if (pDstA) pDstA += iStrideA;
+		if (HAS_ALPHA) pDstA += iStrideA;
 	}
 }
 
-// 16 pixels -> BGRA, same arithmetic as the 128-bit path.
-static inline void VMX_YUV16ToBGRA_256(__m256i y, __m256i u, __m256i v, __m256i a, const short* colorTable, BYTE* d)
+void VMX_BGRAToYUV4224_256(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ByteBGRXVec* colorTables)
 {
-	const __m256i rounding = _mm256_set1_epi16(8);
-	y = _mm256_slli_epi16(y, 6);
-	y = _mm256_mulhi_epi16(y, _mm256_set1_epi16(colorTable[0]));
+	if (pDstA)
+		VMX_BGRAToYUV4224_256T<true>(pSrc, srcStride, pDstY, iStrideY, pDstU, iStrideU, pDstV, iStrideV, pDstA, iStrideA, sz, colorTables);
+	else
+		VMX_BGRAToYUV4224_256T<false>(pSrc, srcStride, pDstY, iStrideY, pDstU, iStrideU, pDstV, iStrideV, nullptr, 0, sz, colorTables);
+}
 
-	v = _mm256_slli_epi16(v, 6);
-	__m256i r = _mm256_mulhi_epi16(v, _mm256_set1_epi16(colorTable[1]));
-	r = _mm256_adds_epi16(r, y);
+// Compute 16 pixels of 16-bit R, G, B from Y, U, V using hoisted matrix coefficients (bit-exact with 128-bit path).
+static VMX_FORCEINLINE void VMX_YUV16ToRGB16_256(__m256i y, __m256i u, __m256i v,
+	__m256i c0, __m256i c1, __m256i c2, __m256i c3, __m256i c4, __m256i rounding,
+	__m256i& rOut, __m256i& gOut, __m256i& bOut)
+{
+	y = _mm256_mulhi_epi16(_mm256_slli_epi16(y, 6), c0);
 
-	__m256i b = _mm256_slli_epi16(u, 7);
-	b = _mm256_mulhi_epi16(b, _mm256_set1_epi16(colorTable[4]));
-	b = _mm256_adds_epi16(b, y);
+	__m256i vs = _mm256_slli_epi16(v, 6);
+	__m256i r = _mm256_adds_epi16(_mm256_mulhi_epi16(vs, c1), y);
 
-	u = _mm256_slli_epi16(u, 6);
-	__m256i g = _mm256_mulhi_epi16(u, _mm256_set1_epi16(colorTable[2]));
-	__m256i tmp = _mm256_mulhi_epi16(v, _mm256_set1_epi16(colorTable[3]));
-	g = _mm256_subs_epi16(y, g);
-	g = _mm256_subs_epi16(g, tmp);
+	__m256i b = _mm256_adds_epi16(_mm256_mulhi_epi16(_mm256_slli_epi16(u, 7), c4), y);
 
-	r = _mm256_srai_epi16(_mm256_adds_epi16(r, rounding), 4);
-	g = _mm256_srai_epi16(_mm256_adds_epi16(g, rounding), 4);
-	b = _mm256_srai_epi16(_mm256_adds_epi16(b, rounding), 4);
+	__m256i us = _mm256_slli_epi16(u, 6);
+	__m256i g = _mm256_subs_epi16(y, _mm256_mulhi_epi16(us, c2));
+	g = _mm256_subs_epi16(g, _mm256_mulhi_epi16(vs, c3));
 
+	rOut = _mm256_srai_epi16(_mm256_adds_epi16(r, rounding), 4);
+	gOut = _mm256_srai_epi16(_mm256_adds_epi16(g, rounding), 4);
+	bOut = _mm256_srai_epi16(_mm256_adds_epi16(b, rounding), 4);
+}
+
+// 16 pixels -> BGRA tail helper with hoisted constants.
+static VMX_FORCEINLINE void VMX_YUV16ToBGRA_Hoisted256(__m256i y, __m256i u, __m256i v, __m256i a,
+	__m256i c0, __m256i c1, __m256i c2, __m256i c3, __m256i c4, __m256i rounding, BYTE* d)
+{
+	__m256i r, g, b;
+	VMX_YUV16ToRGB16_256(y, u, v, c0, c1, c2, c3, c4, rounding, r, g, b);
 	__m256i bg = _mm256_packus_epi16(_mm256_unpacklo_epi16(b, g), _mm256_unpackhi_epi16(b, g));
 	__m256i ra = _mm256_packus_epi16(_mm256_unpacklo_epi16(r, a), _mm256_unpackhi_epi16(r, a));
 	__m256i lo = _mm256_unpacklo_epi16(bg, ra); //px 0-3 | 8-11
@@ -4810,10 +5262,23 @@ static inline void VMX_YUV16ToBGRA_256(__m256i y, __m256i u, __m256i v, __m256i 
 	_mm256_storeu_si256((__m256i*)(d + 32), _mm256_permute2x128_si256(lo, hi, 0x31));
 }
 
-void VMX_YUV4224ToBGRA_256(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+template<bool HAS_ALPHA>
+static void VMX_YUV4224ToBGRA_256T(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
 {
-	const __m128i sixteen = _mm_set1_epi8(16);
+	const __m128i sixteen128 = _mm_set1_epi8(16);
+	const __m256i sixteen256 = _mm256_set1_epi8(16);
 	const __m256i off128 = _mm256_set1_epi16(128);
+	const __m256i rounding = _mm256_set1_epi16(8);
+	const __m256i c0 = _mm256_set1_epi16(colorTable[0]);
+	const __m256i c1 = _mm256_set1_epi16(colorTable[1]);
+	const __m256i c2 = _mm256_set1_epi16(colorTable[2]);
+	const __m256i c3 = _mm256_set1_epi16(colorTable[3]);
+	const __m256i c4 = _mm256_set1_epi16(colorTable[4]);
+	const __m256i alphaOpaque8 = _mm256_set1_epi8(-1);
+	const __m256i alphaOpaque16 = _mm256_set1_epi16(255);
+
+	const int width = sz.width;
+	const int full32 = width & ~31;
 	for (int y = 0; y < sz.height; y++)
 	{
 		const BYTE* pY = pSrcY;
@@ -4821,53 +5286,81 @@ void VMX_YUV4224ToBGRA_256(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU,
 		const BYTE* pV = pSrcV;
 		const BYTE* pA = pSrcA;
 		BYTE* d = pDst;
-		for (int x = 0; x < sz.width; x += 16)
+		int x = 0;
+		for (; x < full32; x += 32)
 		{
-			__m128i yLine = _mm_subs_epu8(_mm_loadu_si128((const __m128i*)pY), sixteen);
+			__m256i y32 = _mm256_subs_epu8(_mm256_loadu_si256((const __m256i*)pY), sixteen256);
+			__m128i u16 = _mm_loadu_si128((const __m128i*)pU);
+			__m128i v16 = _mm_loadu_si128((const __m128i*)pV);
+
+			__m256i y0 = _mm256_cvtepu8_epi16(_mm256_castsi256_si128(y32));
+			__m256i u0 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(u16, u16)), off128);
+			__m256i v0 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(v16, v16)), off128);
+			__m256i r0, g0, b0;
+			VMX_YUV16ToRGB16_256(y0, u0, v0, c0, c1, c2, c3, c4, rounding, r0, g0, b0);
+
+			__m256i y1 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(y32, 1));
+			__m256i u1 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpackhi_epi8(u16, u16)), off128);
+			__m256i v1 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpackhi_epi8(v16, v16)), off128);
+			__m256i r1, g1, b1;
+			VMX_YUV16ToRGB16_256(y1, u1, v1, c0, c1, c2, c3, c4, rounding, r1, g1, b1);
+
+			// Pack directly to 8-bit: layout per vector is [px 0..7, 16..23 | px 8..15, 24..31].
+			__m256i b8 = _mm256_packus_epi16(b0, b1);
+			__m256i g8 = _mm256_packus_epi16(g0, g1);
+			__m256i r8 = _mm256_packus_epi16(r0, r1);
+			__m256i a8 = HAS_ALPHA
+				? _mm256_permute4x64_epi64(_mm256_loadu_si256((const __m256i*)pA), _MM_SHUFFLE(3, 1, 2, 0))
+				: alphaOpaque8;
+
+			__m256i bg0 = _mm256_unpacklo_epi8(b8, g8); //px 0..7 | 8..15
+			__m256i ra0 = _mm256_unpacklo_epi8(r8, a8);
+			__m256i lo0 = _mm256_unpacklo_epi16(bg0, ra0); //px 0..3 | 8..11
+			__m256i hi0 = _mm256_unpackhi_epi16(bg0, ra0); //px 4..7 | 12..15
+			_mm256_storeu_si256((__m256i*)(d + 0), _mm256_permute2x128_si256(lo0, hi0, 0x20));
+			_mm256_storeu_si256((__m256i*)(d + 32), _mm256_permute2x128_si256(lo0, hi0, 0x31));
+
+			__m256i bg1 = _mm256_unpackhi_epi8(b8, g8); //px 16..23 | 24..31
+			__m256i ra1 = _mm256_unpackhi_epi8(r8, a8);
+			__m256i lo1 = _mm256_unpacklo_epi16(bg1, ra1); //px 16..19 | 24..27
+			__m256i hi1 = _mm256_unpackhi_epi16(bg1, ra1); //px 20..23 | 28..31
+			_mm256_storeu_si256((__m256i*)(d + 64), _mm256_permute2x128_si256(lo1, hi1, 0x20));
+			_mm256_storeu_si256((__m256i*)(d + 96), _mm256_permute2x128_si256(lo1, hi1, 0x31));
+
+			pY += 32; pU += 16; pV += 16;
+			if (HAS_ALPHA) pA += 32;
+			d += 128;
+		}
+		for (; x < width; x += 16)
+		{
+			__m128i yLine = _mm_subs_epu8(_mm_loadu_si128((const __m128i*)pY), sixteen128);
 			__m128i u8 = _mm_loadl_epi64((const __m128i*)pU);
 			__m128i v8 = _mm_loadl_epi64((const __m128i*)pV);
 			__m256i yy = _mm256_cvtepu8_epi16(yLine);
 			__m256i uu = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(u8, u8)), off128);
 			__m256i vv = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(v8, v8)), off128);
-			__m256i aa = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)pA));
-			VMX_YUV16ToBGRA_256(yy, uu, vv, aa, colorTable, d);
-			pY += 16; pU += 8; pV += 8; pA += 16; d += 64;
+			__m256i aa = HAS_ALPHA ? _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)pA)) : alphaOpaque16;
+			VMX_YUV16ToBGRA_Hoisted256(yy, uu, vv, aa, c0, c1, c2, c3, c4, rounding, d);
+			pY += 16; pU += 8; pV += 8;
+			if (HAS_ALPHA) pA += 16;
+			d += 64;
 		}
 		pSrcY += iStrideY;
 		pSrcU += iStrideU;
 		pSrcV += iStrideV;
-		pSrcA += iStrideA;
+		if (HAS_ALPHA) pSrcA += iStrideA;
 		pDst += dstStride;
 	}
 }
 
+void VMX_YUV4224ToBGRA_256(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+	VMX_YUV4224ToBGRA_256T<true>(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, pSrcA, iStrideA, pDst, dstStride, sz, colorTable);
+}
+
 void VMX_YUV4224ToBGRX_256(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
 {
-	const __m128i sixteen = _mm_set1_epi8(16);
-	const __m256i off128 = _mm256_set1_epi16(128);
-	const __m256i aa = _mm256_set1_epi16(255);
-	for (int y = 0; y < sz.height; y++)
-	{
-		const BYTE* pY = pSrcY;
-		const BYTE* pU = pSrcU;
-		const BYTE* pV = pSrcV;
-		BYTE* d = pDst;
-		for (int x = 0; x < sz.width; x += 16)
-		{
-			__m128i yLine = _mm_subs_epu8(_mm_loadu_si128((const __m128i*)pY), sixteen);
-			__m128i u8 = _mm_loadl_epi64((const __m128i*)pU);
-			__m128i v8 = _mm_loadl_epi64((const __m128i*)pV);
-			__m256i yy = _mm256_cvtepu8_epi16(yLine);
-			__m256i uu = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(u8, u8)), off128);
-			__m256i vv = _mm256_sub_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(v8, v8)), off128);
-			VMX_YUV16ToBGRA_256(yy, uu, vv, aa, colorTable, d);
-			pY += 16; pU += 8; pV += 8; d += 64;
-		}
-		pSrcY += iStrideY;
-		pSrcU += iStrideU;
-		pSrcV += iStrideV;
-		pDst += dstStride;
-	}
+	VMX_YUV4224ToBGRA_256T<false>(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, nullptr, 0, pDst, dstStride, sz, colorTable);
 }
 
 //===========================================================================
@@ -5148,24 +5641,27 @@ static inline void VMX_ConvertBGRX32ToUYVY_256(const BYTE* src, BYTE* dst,
 	__m256i m2 = _mm256_loadu_si256((const __m256i*)(src + 64));
 	__m256i m3 = _mm256_loadu_si256((const __m256i*)(src + 96));
 
-	__m256i y01 = VMX_RGBToY16_256(m0, m1, cY);
-	__m256i y23 = VMX_RGBToY16_256(m2, m3, cY);
+	const __m256i signBit = _mm256_set1_epi8(-128);
+	const __m256i offY = _mm256_set1_epi16(32384);
+	__m256i y01 = VMX_RGBToY16_Raw256(m0, m1, cY, signBit, offY);
+	__m256i y23 = VMX_RGBToY16_Raw256(m2, m3, cY, signBit, offY);
 	__m256i yb = _mm256_packus_epi16(y01, y23);
-	yb = _mm256_permute4x64_epi64(yb, _MM_SHUFFLE(3, 1, 2, 0)); // Y0..Y31
+	yb = _mm256_permutevar8x32_epi32(yb, dwordOrder); // Y0..Y31
 
-	__m256i u01 = VMX_RGBToUV16_256(m0, m1, cU);
-	__m256i u23 = VMX_RGBToUV16_256(m2, m3, cU);
-	__m256i v01 = VMX_RGBToUV16_256(m0, m1, cV);
-	__m256i v23 = VMX_RGBToUV16_256(m2, m3, cV);
+	__m256i u01 = VMX_RGBToUV16_Raw256(m0, m1, cU, off128);
+	__m256i u23 = VMX_RGBToUV16_Raw256(m2, m3, cU, off128);
+	__m256i v01 = VMX_RGBToUV16_Raw256(m0, m1, cV, off128);
+	__m256i v23 = VMX_RGBToUV16_Raw256(m2, m3, cV, off128);
 	__m256i u = _mm256_hadd_epi16(u01, u23);
 	__m256i v = _mm256_hadd_epi16(v01, v23);
 	u = _mm256_add_epi16(_mm256_srai_epi16(u, 1), off128);
 	v = _mm256_add_epi16(_mm256_srai_epi16(v, 1), off128);
 	__m256i uv = _mm256_packus_epi16(u, v);
-	uv = _mm256_permutevar8x32_epi32(uv, dwordOrder); // U0..U15 | V0..V15
 
-	__m128i uvec = _mm256_castsi256_si128(uv);
-	__m128i vvec = _mm256_extracti128_si256(uv, 1);
+	__m128i uvLo = _mm256_castsi256_si128(uv);
+	__m128i uvHi = _mm256_extracti128_si256(uv, 1);
+	__m128i uvec = _mm_unpacklo_epi16(uvLo, uvHi); // U0..U15
+	__m128i vvec = _mm_unpackhi_epi16(uvLo, uvHi); // V0..V15
 	__m128i uvlo = _mm_unpacklo_epi8(uvec, vvec); // pairs 0..7 (U,V)
 	__m128i uvhi = _mm_unpackhi_epi8(uvec, vvec); // pairs 8..15
 

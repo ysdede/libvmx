@@ -9,8 +9,8 @@
 #include "vmxcodec_common.h"
 int main(int argc, char** argv){
   int both=0;
-  printf("struct GolombLookup2 { int8_t value1; int8_t zeros1; int8_t value2; int8_t zeros2; uint8_t length; uint8_t count; int16_t pad; };\n");
-  printf("//2-symbol AC decode LUT, generated from GolombLookupLut (see tools/gen_golomb_lut2.cpp). count: 0 = manual decode, 1 or 2 symbols.\n");
+  printf("struct GolombLookup2 { uint8_t length; uint8_t advance; uint8_t zeros1; uint8_t flagDelta; int16_t value1; int16_t value2; };\n");
+  printf("//2-symbol AC decode LUT, generated from GolombLookupLut (see tools/gen_golomb_lut2.cpp). length: 0 = manual decode.\n");
   printf("alignas(64) static const GolombLookup2 GolombLookup2Lut[] = {\n");
   for(int k=0;k<4096;k++){
     GolombLookup a=GolombLookupLut[k];
@@ -20,7 +20,11 @@ int main(int argc, char** argv){
       for(int c=0; ok && c<(1<<L); c++){ GolombLookup t=GolombLookupLut[base|c]; if(t.length!=ref.length||t.value!=ref.value||t.zeros!=ref.zeros) ok=false; }
       if(ok){ cnt=2; len=L+ref.length; v2=ref.value; z2=ref.zeros; both++; }
     }
-    printf("{%d,%d,%d,%d,%d,%d,0},%s", a.value, a.zeros, v2, z2, len, cnt, (k%8==7)?"\n":"");
+    int adv = a.length ? (a.zeros + z2) : 0;
+    int z1 = a.length ? a.zeros : 0;
+    int fdelta = (cnt == 2) ? a.zeros : 0;
+    int v1 = a.length ? a.value : 0;
+    printf("{%d,%d,%d,%d,%d,%d},%s", len, adv, z1, fdelta, v1, v2, (k%8==7)?"\n":"");
   }
   printf("};\n");
   fprintf(stderr,"entries with 2 symbols: %d of 4096\n", both);

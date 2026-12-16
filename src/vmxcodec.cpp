@@ -1708,6 +1708,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
+				if (VMX_EncodeSliceFromYUY2(instance, s, instance->ImageData + (i * sliceStride), instance->ImageStride, s->PixelSize)) continue;
 				VMX_YUY2ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
@@ -1930,6 +1931,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
 				if (s->LowerField) offset = interlacedOffset;
+				if (VMX_EncodeSliceFromYUY2(instance, s, instance->ImageData + (i * sliceStride) + offset, sourceStride, s->PixelSizeInterlaced)) continue;
 				VMX_YUY2ToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
 					y.Data + s->Offset[0], y.Stride,
 					u.Data + s->Offset[1], u.Stride,
