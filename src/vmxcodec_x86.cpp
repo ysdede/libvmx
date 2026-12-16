@@ -2258,10 +2258,11 @@ void VMX_NV12ToPlanar_128(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStride
 	const __m128i mask = _mm_set_epi8(15, 13, 11, 9, 7, 5, 3, 1, 14, 12, 10, 8, 6, 4, 2, 0);
 	const int fullSamples = chroma & ~7;
 
-	for (int y = 0; y < size.height; ++y)
-		std::memcpy(ydst + static_cast<size_t>(y) * ystride,
-		            srcY + static_cast<size_t>(y) * srcStrideY,
-		            static_cast<size_t>(width));
+	if (ydst)
+		for (int y = 0; y < size.height; ++y)
+			std::memcpy(ydst + static_cast<size_t>(y) * ystride,
+			            srcY + static_cast<size_t>(y) * srcStrideY,
+			            static_cast<size_t>(width));
 
 	for (int yuv = 0; yuv < uvHeight; ++yuv)
 	{
@@ -2321,8 +2322,8 @@ void VMX_YV12ToPlanar(BYTE* srcY, int srcStrideY, BYTE* srcU, int srcStrideU, BY
 	BYTE* pU = udst;
 	BYTE* pV = vdst;
 
-	//Y Plane
-	for (int y = 0; y < size.height; y++) {
+	//Y Plane (ydst is null when the Y plane is encoded straight from srcY)
+	if (ydst) for (int y = 0; y < size.height; y++) {
 		memcpy(pY, srcY, size.width);
 		srcY += srcStrideY;
 		pY += ystride;

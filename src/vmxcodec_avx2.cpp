@@ -4196,10 +4196,11 @@ void VMX_NV12ToPlanar_256(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStride
 		0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
 		0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
 
-	for (int y = 0; y < size.height; ++y)
-		memcpy(ydst + static_cast<size_t>(y) * ystride,
-		       srcY + static_cast<size_t>(y) * srcStrideY,
-		       static_cast<size_t>(width));
+	if (ydst)
+		for (int y = 0; y < size.height; ++y)
+			memcpy(ydst + static_cast<size_t>(y) * ystride,
+			       srcY + static_cast<size_t>(y) * srcStrideY,
+			       static_cast<size_t>(width));
 
 	for (int yuv = 0; yuv < uvHeight; ++yuv)
 	{
