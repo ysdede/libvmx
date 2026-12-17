@@ -142,15 +142,15 @@ all 16 cases bit-exact). Speedup is CPU wall time / hybrid wall time; below 1 th
 
 | Case | RTX A6000 + TR PRO 3945WX | RTX 5090 + Ryzen 9 9950X3D |
 | --- | ---: | ---: |
-| Encode, frame on GPU, graphics/camera/mixed BGRX, 1080p | 1.29–1.54× | 1.17–1.70× |
+| Encode, frame on GPU, graphics/camera/mixed BGRX, 1080p | 1.28–1.54× | 1.17–1.70× |
 | Encode, frame on GPU, graphics/camera/mixed BGRX, 4K | 1.51–1.80× | 1.27–1.97× |
 | Decode, frame to GPU, graphics/camera/mixed BGRX, 1080p | 1.77–2.44× | 1.73–2.23× |
 | Decode, frame to GPU, graphics/camera/mixed BGRX, 4K | 2.08–2.80× | 1.54–2.81× |
-| Mixed content with alpha (BGRA), frame on GPU | 0.99–1.51× | 0.84–1.64× |
+| Mixed content with alpha (BGRA), frame on GPU | 0.99–1.52× | 0.84–1.64× |
 | Noise (worst case), frame on GPU | 0.73–0.98× | 0.58–0.76× |
 | Frame in system RAM, any content | 0.31–0.65× | 0.20–0.65× |
 
 The gain on the GPU side comes mostly from not moving the raw frame over PCIe (about 0.5 ms at 1080p and
-1.5–2.2 ms at 4K each way); a frame that already sits in RAM pays that transfer on the hybrid side instead.
+1.4–2.3 ms at 4K each way); a frame that already sits in RAM pays that transfer on the hybrid side instead.
 On high-entropy content the CPU entropy stage dominates and the hybrid path is slower.
 
