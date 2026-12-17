@@ -88,4 +88,8 @@ if(VMX_BUILD_VULKAN)
     add_executable(vmx_vulkan_mem_probe vulkan_mem_probe.cpp)
     target_include_directories(vmx_vulkan_mem_probe PRIVATE ../src ../vulkan)
     target_link_libraries(vmx_vulkan_mem_probe PRIVATE vmx Vulkan::Vulkan)
+    # Experiment: Exp-Golomb entropy coding on the GPU, checked bit for bit against the CPU encoder
+    add_executable(vmx_vulkan_gpu_entropy_probe vulkan_gpu_entropy_probe.cpp)
+    target_include_directories(vmx_vulkan_gpu_entropy_probe PRIVATE ../src ../vulkan)
+    target_link_libraries(vmx_vulkan_gpu_entropy_probe PRIVATE vmx Vulkan::Vulkan)
 endif()
