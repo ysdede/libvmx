@@ -58,6 +58,15 @@ int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* v
                                          BYTE* dstBitstream, int maxBitstreamLen,
                                          VMX_VulkanTiming* outTiming = nullptr);
 
+// Hybrid NV21 Encode: same as NV12, but the interleaved chroma plane is ordered V,U
+// (the semi-planar layout many Android cameras deliver for YUV_420_888).
+// Bit-exact with VMX_EncodeNV21 for width%16 == 0 and even height.
+int VMX_VulkanEncodeNV21FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcNv21DeviceBuf, uint32_t strideYBytes,
+                                         uint32_t strideVUBytes, uint32_t vuOffsetBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming = nullptr);
+
 // Hybrid Decode: CPU VMX_LoadFrom + entropy decode into mapped compact staging -> GPU (InvQuant + IDCT + YUV->BGRA) -> device buffer.
 VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                        const BYTE* srcBitstream, int bitstreamLen,

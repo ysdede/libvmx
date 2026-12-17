@@ -111,6 +111,7 @@ typedef enum {
 	VMX_IMAGE_UYVA,
 	VMX_IMAGE_P216,
 	VMX_IMAGE_PA16,
+	VMX_IMAGE_NV21,
 } VMX_IMAGE_FORMAT;
 
 typedef struct VMX_SLICE_DATA
@@ -445,6 +446,18 @@ VMX_API VMX_ERR VMX_EncodeYUY2(VMX_INSTANCE* instance, BYTE* src, int stride, in
 * @param[in] interlaced 1 if interlaced, 0 if progressive
 */
 VMX_API VMX_ERR VMX_EncodeNV12(VMX_INSTANCE* instance, BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStrideUV, int interlaced);
+
+/**
+* Encode a NV21 image (as NV12, but the interleaved chroma plane is ordered V,U).
+* This is the semi-planar layout many Android cameras deliver for YUV_420_888.
+* @param[in] instance The instance created using VMX_Create
+* @param[in] srcY The Y plane source pixels
+* @param[in] srcStrideY The stride of the Y plane in bytes
+* @param[in] srcVU The interleaved VU plane source pixels
+* @param[in] srcStrideVU The stride of the VU plane in bytes
+* @param[in] interlaced 1 if interlaced, 0 if progressive
+*/
+VMX_API VMX_ERR VMX_EncodeNV21(VMX_INSTANCE* instance, BYTE* srcY, int srcStrideY, BYTE* srcVU, int srcStrideVU, int interlaced);
 
 /**
 * Encode a YV12 or I420 image.

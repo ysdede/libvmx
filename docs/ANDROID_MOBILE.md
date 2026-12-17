@@ -10,7 +10,7 @@ All three canonical shaders (`vulkan/shaders/*.comp`) use pure `#version 450` GL
 | --- | --- | ---: | ---: | ---: | --- |
 | `vmx_encode_bgra.comp` | `16×8` (128) | ~4.4 KB | 4 | 1 | BGRA / BGRX screen or render-target encode |
 | `vmx_decode_bgra.comp` | `16×8` (128) | ~1.6 KB | 3 | 1 | VMX1 → BGRA decode |
-| `vmx_encode_nv12.comp` | `8×8` (64) | ~2.0 KB | 4 | 1 | **Camera NV12 (YUV 4:2:0) direct encode** |
+| `vmx_encode_nv12.comp` | `8×8` (64) | ~2.0 KB | 4 | 1 | **Camera NV12 / NV21 (YUV 4:2:0) direct encode** |
 
 All three fit within **OpenGL ES 3.1 minimum guaranteed limits** (`MAX_COMPUTE_WORK_GROUP_INVOCATIONS >= 128`, `MAX_COMPUTE_SHADER_STORAGE_BLOCKS >= 4`, `MAX_COMPUTE_SHARED_MEMORY_SIZE >= 16 KB`).
 
@@ -36,14 +36,22 @@ All three shaders cross-compile cleanly to MSL 2.1.
 
 ---
 
-## Android Camera NV12 Pipeline (Zero BGRA Conversion)
+## Android Camera NV12 / NV21 Pipeline (Zero BGRA Conversion)
 
-Android `Camera2` / `CameraX` / `ImageReader` delivers `YUV_420_888` / NV12 buffers. Instead of converting NV12 → BGRA on CPU, feed the NV12 buffer directly to `vmx_encode_nv12.comp` (or `VMX_VulkanEncodeNV12FromDeviceBuffer`):
+Android `Camera2` / `CameraX` / `ImageReader` deliver `YUV_420_888`, which is a description of three planes, not a fixed memory layout. On most devices the chroma planes are interleaved (U and V `pixelStride == 2`) and the V plane starts one byte before the U plane, which is **NV21** (V,U pairs). Some devices give NV12 (U plane first), and some give fully planar I420 (`pixelStride == 1`). Pick the entry point from the plane layout, not from the format constant:
+
+| `YUV_420_888` chroma layout | CPU entry point | GPU entry point |
+|---|---|---|
+| `pixelStride == 2`, U plane address + 1 == V plane address (NV12) | `VMX_EncodeNV12` | `VMX_VulkanEncodeNV12FromDeviceBuffer` |
+| `pixelStride == 2`, V plane address + 1 == U plane address (NV21) | `VMX_EncodeNV21` (pass the V plane address as `srcVU`) | `VMX_VulkanEncodeNV21FromDeviceBuffer` |
+| `pixelStride == 1` (I420) | `VMX_EncodeYV12` with the U and V planes | no GPU path yet; use CPU |
+
+Instead of converting the camera frame to BGRA on CPU, feed the NV12 or NV21 buffer directly to `vmx_encode_nv12.comp`. NV21 uses the same shader: `PlaneBlockCols.w != 0` in the UBO makes it read each chroma pair as V,U. The Vulkan helper sets this for you; a GLES host must set it itself.
 
 - Single SSBO (`SrcNV12`) holding the Y plane at byte offset `0` and the interleaved UV plane at `UvOffsetBytes` (supports arbitrary `StrideYBytes`, `StrideUVBytes`, and `UvOffsetBytes` via 32-bit word byte extraction).
 - 64-thread (`8×8`) workgroup tuned for mobile wave/warp sizes (50% active threads during 1D column/row FDCT vs 25% with 128-thread workgroups for 4 blocks).
-- Bit-exact with CPU `VMX_EncodeNV12` for any frame with `width % 16 == 0` and even `height`.
-- For widths not divisible by 16 (e.g. `1366×768`), `VMX_VulkanPrepare` returns `VMX_ERR_INVALID_PARAMETERS` so the caller falls back cleanly to CPU `VMX_EncodeNV12`.
+- Bit-exact with CPU `VMX_EncodeNV12` / `VMX_EncodeNV21` for any frame with `width % 16 == 0` and even `height`.
+- For widths not divisible by 16 (e.g. `1366×768`), `VMX_VulkanPrepare` returns `VMX_ERR_INVALID_PARAMETERS` so the caller falls back cleanly to CPU `VMX_EncodeNV12` / `VMX_EncodeNV21`.
 
 ### Android NDK CMake Integration
 ```cmake
