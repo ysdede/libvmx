@@ -165,7 +165,6 @@ struct VMX_VulkanContext {
 	uint32_t queueFamily = 0;
 	char deviceName[256] = {};
 	std::mutex queueMtx;
-	std::mutex fallbackMtx;
 
 	VkCommandPool cmdPool = VK_NULL_HANDLE;
 	VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
@@ -1220,8 +1219,10 @@ struct RingSlot {
 	VkBuffer boundSrcBuf = VK_NULL_HANDLE;
 	int lastQuality = -1;
 	int lastColorSpace = -1;
+	int lastDcShift = -1;
 	uint32_t lastStridePixels = 0;
 	int submittedQuality = 80;
+	int submittedDcShift = 0;
 	bool inFlight = false;
 	bool usedHostStaging = false;
 	bool workNeedsZero = true;
@@ -1250,6 +1251,12 @@ struct VMX_VulkanEncodeRing {
 	VkCommandPool cmdPool = VK_NULL_HANDLE;
 	VkDescriptorPool descPool = VK_NULL_HANDLE;
 	std::vector<RingSlot> slots;
+
+	// Host copies of one slot's compact blocks for the CPU entropy fallback. Created on the first overflow.
+	VkDeviceSize hdrBytes = 0;
+	VkDeviceSize acBytes = 0;
+	GpuBuf fbHdrHost;
+	GpuBuf fbAcHost;
 };
 
 static void UpdateSlotSrcDescriptor(VkDevice dev, RingSlot& s, VkBuffer srcBuf)
@@ -1278,7 +1285,8 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 
 	const double t0 = NowMs();
 
-	if (qp.quality != s.lastQuality || qp.colorSpace != s.lastColorSpace || stridePixels != s.lastStridePixels)
+	if (qp.quality != s.lastQuality || qp.colorSpace != s.lastColorSpace || qp.dcShift != s.lastDcShift ||
+	    stridePixels != s.lastStridePixels)
 	{
 		EncodeParamsUBO ubo{};
 		ubo.Width = static_cast<uint32_t>(qp.width);
@@ -1302,6 +1310,7 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 		memcpy(s.encUboBuf.mapped, &ubo, sizeof(ubo));
 		s.lastQuality = qp.quality;
 		s.lastColorSpace = qp.colorSpace;
+		s.lastDcShift = qp.dcShift;
 		s.lastStridePixels = stridePixels;
 	}
 
@@ -1384,6 +1393,7 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 	s.inFlight = true;
 	s.usedHostStaging = copyFromHost;
 	s.submittedQuality = qp.quality;
+	s.submittedDcShift = qp.dcShift;
 	s.submitT0 = t0;
 	return true;
 }
@@ -1471,6 +1481,8 @@ VMX_VulkanEncodeRing* VMX_VulkanCreateEncodeRing(VMX_VulkanContext* ctx, VMX_INS
 	const VkDeviceSize hdrBytes = static_cast<VkDeviceSize>(totalHdr) * sizeof(VMX_HYBRID_BLOCK_HDR);
 	const VkDeviceSize acBytes = (totalAc > 0 ? static_cast<VkDeviceSize>(totalAc) : 1u) * sizeof(uint32_t);
 	const VkDeviceSize curBytes = (4u * ring->sliceCount + 1u) * sizeof(uint32_t);
+	ring->hdrBytes = hdrBytes;
+	ring->acBytes = acBytes;
 	const VkDeviceSize streamBytes = static_cast<VkDeviceSize>(ring->sliceCount) * (ring->dcSliceWords + ring->acSliceWords) * 4u;
 	const VkDeviceSize lensBytes = (2u * ring->sliceCount + 1u) * sizeof(uint32_t);
 
@@ -1492,9 +1504,10 @@ VMX_VulkanEncodeRing* VMX_VulkanCreateEncodeRing(VMX_VulkanContext* ctx, VMX_INS
 				return nullptr;
 			}
 		}
-		if (!AllocBuf(ctx->physDev, ctx->device, hdrBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+		// TRANSFER_SRC: the CPU entropy fallback in VMX_VulkanEncodeRingWait reads these back.
+		if (!AllocBuf(ctx->physDev, ctx->device, hdrBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 		              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false, s.hdrDevBuf) ||
-		    !AllocBuf(ctx->physDev, ctx->device, acBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+		    !AllocBuf(ctx->physDev, ctx->device, acBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 		              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false, s.acDevBuf) ||
 		    !AllocBuf(ctx->physDev, ctx->device, curBytes,
 		              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -1629,6 +1642,8 @@ void VMX_VulkanDestroyEncodeRing(VMX_VulkanEncodeRing* ring)
 			FreeBuf(dev, s.encUboBuf);
 			FreeBuf(dev, s.entUboBuf);
 		}
+		FreeBuf(dev, ring->fbHdrHost);
+		FreeBuf(dev, ring->fbAcHost);
 		if (ring->descPool) vkDestroyDescriptorPool(dev, ring->descPool, nullptr);
 		if (ring->cmdPool) vkDestroyCommandPool(dev, ring->cmdPool, nullptr);
 	}
@@ -1684,6 +1699,55 @@ bool VMX_VulkanEncodeRingSubmitHost(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vm
 	return SubmitRingSlotInternal(ring, vmx, slotIndex, s.srcDevBuf.buf, static_cast<uint32_t>(ring->width), true);
 }
 
+// Reads this slot's compact blocks (written by the encode pass, left untouched by the entropy pass)
+// into host memory. Used by the CPU entropy fallback when a GPU-coded stream did not fit. It needs
+// only this slot's own buffers and command buffer, so it never touches the shared context state:
+// no VMX_VulkanPrepare, no device-wide wait, no toggling of the context's entropy mode, and no
+// re-read of the caller's source buffer.
+static bool RingReadbackCompactBlocks(VMX_VulkanEncodeRing* ring, RingSlot& s)
+{
+	VMX_VulkanContext* ctx = ring->ctx;
+	const VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	if (!ring->fbHdrHost.buf &&
+	    !AllocBuf(ctx->physDev, ctx->device, ring->hdrBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, need,
+	              VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, ring->fbHdrHost))
+		return false;
+	if (!ring->fbAcHost.buf &&
+	    !AllocBuf(ctx->physDev, ctx->device, ring->acBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, need,
+	              VK_MEMORY_PROPERTY_HOST_CACHED_BIT, true, ring->fbAcHost))
+		return false;
+
+	vkResetFences(ctx->device, 1, &s.fence);
+	vkResetCommandBuffer(s.cmdBuf, 0);
+	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(s.cmdBuf, &cbbi);
+	VkMemoryBarrier mbRead{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+	mbRead.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	vkCmdPipelineBarrier(s.cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+	                     0, 1, &mbRead, 0, nullptr, 0, nullptr);
+	VkBufferCopy hdrCopy{ 0, 0, ring->hdrBytes };
+	vkCmdCopyBuffer(s.cmdBuf, s.hdrDevBuf.buf, ring->fbHdrHost.buf, 1, &hdrCopy);
+	VkBufferCopy acCopy{ 0, 0, ring->acBytes };
+	vkCmdCopyBuffer(s.cmdBuf, s.acDevBuf.buf, ring->fbAcHost.buf, 1, &acCopy);
+	VkMemoryBarrier mbHost{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	mbHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+	vkCmdPipelineBarrier(s.cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+	                     0, 1, &mbHost, 0, nullptr, 0, nullptr);
+	vkEndCommandBuffer(s.cmdBuf);
+
+	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &s.cmdBuf;
+	{
+		std::lock_guard<std::mutex> lk(ctx->queueMtx);
+		if (vkQueueSubmit(ctx->queue, 1, &si, s.fence) != VK_SUCCESS) return false;
+	}
+	return vkWaitForFences(ctx->device, 1, &s.fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+}
+
 int VMX_VulkanEncodeRingWait(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int slotIndex,
                              BYTE* dstBitstream, int maxBitstreamLen,
                              bool* outNonOpaque, VMX_VulkanTiming* outTiming)
@@ -1706,8 +1770,22 @@ int VMX_VulkanEncodeRingWait(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int 
 	if (outNonOpaque) *outNonOpaque = (cursors[4u * ring->sliceCount] != 0u);
 
 	const uint32_t* lens = static_cast<const uint32_t*>(s.lensHostBuf.mapped);
-	// Restore the quantization quality used when this slot was submitted so the VMX1 header matches.
+
+	// The stream is framed with the quality and DC shift this slot was submitted with, so its header
+	// matches what the GPU quantized with. Whatever the caller has set on the instance is put back
+	// afterwards, and the bitrate step is then applied to that value (see finishFrame).
+	const int callerQuality = VMX_GetQuality(vmx);
+	int frameMin = 0, frameMax = 0, minQuality = 0, callerDcShift = 0;
+	VMX_GetEncodingParameters(vmx, &frameMin, &frameMax, &minQuality, &callerDcShift);
 	VMX_SetQuality(vmx, s.submittedQuality);
+	VMX_SetEncodingParameters(vmx, frameMin, frameMax, minQuality, s.submittedDcShift);
+	auto finishFrame = [&](int bytes) {
+		VMX_SetQuality(vmx, callerQuality);
+		VMX_SetEncodingParameters(vmx, frameMin, frameMax, minQuality, callerDcShift);
+		// VMX_SaveTo and VMX_SaveFromSliceStreams adjusted the quality the frame was written with; the
+		// instance's own quality follows the frames in completion order instead, as VMX_SaveTo does.
+		VMX_AdjustBitrate(vmx, bytes);
+	};
 
 	if (lens[2u * ring->sliceCount] != 0u)
 	{
@@ -1721,17 +1799,22 @@ int VMX_VulkanEncodeRingWait(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int 
 				: VMX_EncodeBGRX(vmx, static_cast<BYTE*>(s.srcHostBuf.mapped), ring->width * 4, 0);
 			if (err == VMX_ERR_OK) fbBytes = VMX_SaveTo(vmx, dstBitstream, maxBitstreamLen);
 		}
-		else if (s.boundSrcBuf != VK_NULL_HANDLE)
+		else if (RingReadbackCompactBlocks(ring, s))
 		{
-			std::lock_guard<std::mutex> lk(ring->ctx->fallbackMtx);
-			bool prevEnt = ring->ctx->gpuEntropy;
-			ring->ctx->gpuEntropy = false;
-			fbBytes = VMX_VulkanEncodeFromDeviceBuffer(ring->ctx, vmx, s.boundSrcBuf, s.lastStridePixels,
-			                                           ring->hasAlpha, dstBitstream, maxBitstreamLen,
-			                                           outNonOpaque, outTiming);
-			ring->ctx->gpuEntropy = prevEnt;
-			return fbBytes;
+			// Same CPU entropy path as the context's synchronous encode, fed from this slot's own blocks.
+			VMX_HYBRID_PLANE hp[4] = {};
+			auto* baseHdr = static_cast<VMX_HYBRID_BLOCK_HDR*>(ring->fbHdrHost.mapped);
+			auto* baseAc = static_cast<uint32_t*>(ring->fbAcHost.mapped);
+			for (int p = 0; p < ring->planes; p++)
+			{
+				hp[p] = ring->layout[p];
+				hp[p].blocks = baseHdr + ring->hdrBase[p];
+				hp[p].acWords = baseAc + ring->acBase[p];
+			}
+			if (VMX_EncodeFromCompactBlocks(vmx, hp, ring->planes, 0) == VMX_ERR_OK)
+				fbBytes = VMX_SaveTo(vmx, dstBitstream, maxBitstreamLen);
 		}
+		finishFrame(fbBytes);
 		const double t2 = NowMs();
 		if (outTiming)
 		{
@@ -1755,6 +1838,7 @@ int VMX_VulkanEncodeRingWait(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int 
 	int encodedBytes = VMX_SaveFromSliceStreams(vmx, ring->planes, 0, out, dcStride,
 	                                            out + static_cast<size_t>(ring->sliceCount) * dcStride, acStride,
 	                                            lens, dstBitstream, maxBitstreamLen);
+	finishFrame(encodedBytes);
 	const double t2 = NowMs();
 	if (outTiming)
 	{
