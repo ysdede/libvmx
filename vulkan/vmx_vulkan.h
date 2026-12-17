@@ -23,9 +23,13 @@ struct VMX_VulkanTiming {
 struct VMX_VulkanContext;
 
 // Create a standalone headless Vulkan compute context (selects discrete GPU if available).
+// Returns nullptr when no device supports Vulkan 1.1 (the shaders are SPIR-V for Vulkan 1.1);
+// callers should then use the CPU encode/decode path.
 VMX_VulkanContext* VMX_VulkanCreateStandalone(int deviceIndex = -1);
 
 // Wrap an existing external Vulkan device + compute-capable queue (caller retains ownership).
+// Returns nullptr when the physical device reports an API version below 1.1. The caller's
+// VkInstance must also be created with apiVersion >= VK_API_VERSION_1_1.
 VMX_VulkanContext* VMX_VulkanCreateExternal(VkPhysicalDevice physDev, VkDevice device,
                                             VkQueue computeQueue, uint32_t queueFamilyIndex);
 
