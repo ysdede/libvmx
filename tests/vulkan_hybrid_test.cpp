@@ -72,6 +72,7 @@ struct CaseSpec {
 	VMX_COLORSPACE cs;
 	bool hasAlpha;
 	int quality;
+	bool scalar = false; // force the non-AVX2 entropy path (ARM64/Android, x86 without AVX2/BMI2)
 };
 
 static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
@@ -87,6 +88,7 @@ static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
 	VMX_INSTANCE* gpuDec = VMX_Create(sz, tc.profile, tc.cs);
 	VMX_SetQuality(cpuEnc, tc.quality);
 	VMX_SetQuality(gpuEnc, tc.quality);
+	if (tc.scalar) { cpuEnc->avx2 = 0; gpuEnc->avx2 = 0; cpuDec->avx2 = 0; gpuDec->avx2 = 0; }
 
 	const int maxStream = static_cast<int>(imgBytes) + 1024 * 1024;
 	std::vector<BYTE> cpuStream(maxStream), gpuStream(maxStream);
@@ -356,6 +358,12 @@ int main(int argc, char** argv)
 			{ "1080p_BGRA_601_LQ_Q65",  1920, 1080, VMX_PROFILE_LQ,     VMX_COLORSPACE_BT601, true,  65 },
 			{ "4K_BGRA_709_OMT_SQ_Q85", 3840, 2160, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, true,  85 },
 			{ "4K_BGRX_709_OMT_HQ_Q90", 3840, 2160, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709, false, 90 },
+			// Scalar entropy path (what ARM64/Android and non-AVX2 x86 use).
+			{ "1080p_BGRA_709_HQ_Q85_scalar", 1920, 1080, VMX_PROFILE_HQ,     VMX_COLORSPACE_BT709, true,  85, true },
+			{ "1080p_BGRX_601_OMT_HQ_Q50_scalar", 1920, 1080, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT601, false, 50, true },
+			{ "720p_BGRA_601_OMT_HQ_Q50_scalar", 1280, 720, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT601, true, 50, true },
+			// SD: UV width 360 is not a multiple of 16, so VMX_Create picks the scalar path by itself.
+			{ "576p_BGRA_601_SQ_Q85",   720,  576, VMX_PROFILE_SQ,     VMX_COLORSPACE_BT601, true,  85 },
 		};
 		for (const auto& tc : cases)
 		{
