@@ -346,6 +346,7 @@ struct Nv12CaseSpec {
 	uint32_t stridePadUV;
 	uint32_t extraUvGap;
 	bool scalar;
+	bool nv21 = false; // chroma pairs stored V,U (Android camera layout)
 };
 
 static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
@@ -391,10 +392,12 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 	const int maxStream = tc.w * tc.h * 4 + 1024 * 1024;
 	std::vector<BYTE> cpuStream(maxStream), gpuStream(maxStream);
 
-	if (VMX_EncodeNV12(cpuEnc, nv12.data(), static_cast<int>(strideY),
-	                   nv12.data() + uvOffset, static_cast<int>(strideUV), 0) != VMX_ERR_OK)
+	const VMX_ERR cpuErr = tc.nv21
+		? VMX_EncodeNV21(cpuEnc, nv12.data(), static_cast<int>(strideY), nv12.data() + uvOffset, static_cast<int>(strideUV), 0)
+		: VMX_EncodeNV12(cpuEnc, nv12.data(), static_cast<int>(strideY), nv12.data() + uvOffset, static_cast<int>(strideUV), 0);
+	if (cpuErr != VMX_ERR_OK)
 	{
-		printf("FAIL [%s]: CPU VMX_EncodeNV12 failed\n", tc.name);
+		printf("FAIL [%s]: CPU VMX_Encode%s failed\n", tc.name, tc.nv21 ? "NV21" : "NV12");
 		return false;
 	}
 	int cpuLen = VMX_SaveTo(cpuEnc, cpuStream.data(), maxStream);
@@ -412,8 +415,9 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 	vkUnmapMemory(dev, hostMem);
 	VMX_VulkanCopyBufferSync(vk, hostBuf, devBuf, allocBytes);
 
-	int gpuLen = VMX_VulkanEncodeNV12FromDeviceBuffer(
-		vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream);
+	int gpuLen = tc.nv21
+		? VMX_VulkanEncodeNV21FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream)
+		: VMX_VulkanEncodeNV12FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream);
 
 	bool ok = true;
 	if (gpuLen != cpuLen || gpuLen <= 0 || memcmp(cpuStream.data(), gpuStream.data(), cpuLen) != 0)
@@ -428,7 +432,7 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 	}
 	else
 	{
-		printf("PASS %-32s %dx%d stream=%d B (0 bit diffs, NV12)\n", tc.name, tc.w, tc.h, cpuLen);
+		printf("PASS %-32s %dx%d stream=%d B (0 bit diffs, %s)\n", tc.name, tc.w, tc.h, cpuLen, tc.nv21 ? "NV21" : "NV12");
 	}
 
 	vkDestroyBuffer(dev, hostBuf, nullptr); vkFreeMemory(dev, hostMem, nullptr);
@@ -478,6 +482,8 @@ int main(int argc, char** argv)
 			{ "4K_NV12_OMT_HQ_Q90",           3840, 2160, VMX_PROFILE_OMT_HQ, 90, 0,  0,  0, false },
 			{ "1080p_NV12_padded_scalar",     1920, 1080, VMX_PROFILE_SQ,     75, 6, 10,  3, true  },
 			{ "576p_NV12_SD_scalar",           720,  576, VMX_PROFILE_OMT_SQ, 80, 0,  0,  0, false },
+			{ "1080p_NV21_OMT_SQ_Q85",        1920, 1080, VMX_PROFILE_OMT_SQ, 85, 0,  0,  0, false, true },
+			{ "1080p_NV21_padded_scalar",     1920, 1080, VMX_PROFILE_SQ,     75, 6, 10,  3, true,  true },
 		};
 		for (const auto& tc : nv12Cases)
 		{
