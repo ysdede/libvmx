@@ -47,6 +47,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #else
 #include <time.h>
 #endif
@@ -60,22 +61,35 @@ double NowMs()
 }
 
 // Process CPU time (all threads, user + kernel) in milliseconds.
+#if defined(_WIN32)
+// GetProcessTimes() only advances in 15.625 ms ticks, far coarser than a frame.
+// QueryProcessCycleTime() counts TSC cycles exactly; convert with a TSC rate
+// calibrated against the steady clock once.
+double TscPerMs()
+{
+	static double rate = [] {
+		const unsigned long long c0 = __rdtsc();
+		const double t0 = NowMs();
+		while (NowMs() - t0 < 50.0) {}
+		const unsigned long long c1 = __rdtsc();
+		return static_cast<double>(c1 - c0) / (NowMs() - t0);
+	}();
+	return rate;
+}
 double CpuMs()
 {
-#if defined(_WIN32)
-	FILETIME c, e, k, u;
-	if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return 0.0;
-	auto toMs = [](const FILETIME& f) {
-		ULARGE_INTEGER v; v.LowPart = f.dwLowDateTime; v.HighPart = f.dwHighDateTime;
-		return static_cast<double>(v.QuadPart) / 10000.0;
-	};
-	return toMs(k) + toMs(u);
+	ULONG64 cycles = 0;
+	if (!QueryProcessCycleTime(GetCurrentProcess(), &cycles)) return 0.0;
+	return static_cast<double>(cycles) / TscPerMs();
+}
 #else
+double CpuMs()
+{
 	timespec ts{};
 	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
 	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1.0e6;
-#endif
 }
+#endif
 
 inline BYTE Clamp8(int v) { return static_cast<BYTE>(v < 0 ? 0 : (v > 255 ? 255 : v)); }
 
@@ -207,11 +221,13 @@ double Median(std::vector<double> v)
 }
 
 struct Sample { double wall = 0.0, cpu = 0.0; };
+// Wall time is a median per frame; CPU time is the mean over all iterations.
 struct Series {
-	std::vector<double> wall, cpu;
-	void Add(const Sample& s) { wall.push_back(s.wall); cpu.push_back(s.cpu); }
+	std::vector<double> wall;
+	double cpuSum = 0.0;
+	void Add(const Sample& s) { wall.push_back(s.wall); cpuSum += s.cpu; }
 	double W() const { return Median(wall); }
-	double C() const { return Median(cpu); }
+	double C() const { return wall.empty() ? 0.0 : cpuSum / static_cast<double>(wall.size()); }
 };
 
 template <class F>
@@ -487,7 +503,7 @@ int main(int argc, char** argv)
 		       r.decCpuHostDst, r.decHybHostDst, x(r.decCpuHostDst, r.decHybHostDst),
 		       r.decGpuWait, r.decEntropy, r.decUpload, r.decReadback);
 
-	printf("\n## Process CPU time per frame, ms (all threads; how much CPU each path keeps busy)\n\n");
+	printf("\n## Process CPU time per frame, ms (all threads, mean over iterations; how much CPU each path keeps busy)\n\n");
 	printf("| Size | Content | Fmt | Enc GPU-src: CPU | Hybrid | Enc RAM-src: CPU | Hybrid | Dec GPU-dst: CPU | Hybrid | Dec RAM-dst: CPU | Hybrid |\n");
 	printf("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
 	for (const Row& r : rows)
