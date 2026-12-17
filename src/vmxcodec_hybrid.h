@@ -109,6 +109,34 @@ VMX_API VMX_ERR VMX_GetHybridLayout(VMX_INSTANCE* instance, int planeCount, VMX_
 VMX_API VMX_ERR VMX_EncodeFromCompactBlocks(VMX_INSTANCE* instance, const VMX_HYBRID_PLANE* planes, int planeCount, int interlaced);
 
 /**
+* Write a frame whose slice streams were entropy-coded elsewhere (for example on a GPU), in the
+* same layout as VMX_SaveTo after VMX_EncodeFromCompactBlocks, and adjust the bitrate as VMX_SaveTo
+* does. Slice i's DC stream starts at dcStreams + i * dcSliceStride and is lengths[2*i] bytes; its
+* AC stream starts at acStreams + i * acSliceStride and is lengths[2*i+1] bytes.
+* The DC streams are also copied into the instance's slice streams, so VMX_GetEncodedPreviewLength
+* describes this frame; the instance's AC streams are left empty, so a later VMX_SaveTo would not
+* reproduce it. Returns the bytes written, or 0 on error (a stream longer than the instance's
+* capacity, or maxLen too small).
+* If dcStreams and acStreams are both NULL, the streams are taken to be in dst already, at the
+* positions this function would copy them to, and only the header and lengths are written (no
+* stream copy). The frame is the header (5 bytes if VMX_GetEncodingParameters reports a dcShift
+* above 0, else 3), then every slice's DC stream as [uint32 length][bytes], then every slice's AC
+* stream the same way, all slices in order.
+*/
+VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int interlaced,
+                                     const BYTE* dcStreams, size_t dcSliceStride,
+                                     const BYTE* acStreams, size_t acSliceStride,
+                                     const uint32_t* lengths, BYTE* dst, int maxLen);
+
+/**
+* Capacity in bytes of one slice's DC stream and of one slice's AC stream (every slice of an
+* instance has the same). A stream longer than this cannot be written by VMX_SaveTo or
+* VMX_SaveFromSliceStreams, so an external entropy coder sizes its per-slice output with it and
+* treats a longer stream as an overflow, as the CPU encoder does.
+*/
+VMX_API VMX_ERR VMX_GetSliceStreamCapacity(VMX_INSTANCE* instance, uint32_t* dcBytes, uint32_t* acBytes);
+
+/**
 * Entropy-decode loaded instance slice streams (after VMX_LoadFrom) into caller-supplied compact
 * block buffers, skipping IDCT and pixel format conversion.
 * planeCount must be 3 (Y, U, V) or 4 (Y, U, V, A).
