@@ -22,6 +22,9 @@ The 16-bit IDCT rounding fix (#10) is the only approved difference from the old 
 | 16-bit lockstep pair decode (#12) + 16-bit single-slice scratch/two-symbol path + tail clearing | `src/vmxcodec.cpp`, `src/vmxcodec_avx2.cpp/x86/arm` | P216/PA16 decode x1.02-1.12, total x1.00-1.06 over both hosts; 8-bit formats unchanged; pair path only reached at T>1 since T=1 schedules one slice per call, hence the single-slice rewrite | 411d246 |
 | Flat-block FDCT shortcut for 16-bit encode (P216/PA16) | `src/vmxcodec_avx2.cpp` | encode (i9-13900KS): flat x2.405, tiles x2.400, gradient x0.981, noise x0.995; textured bench total x0.999 on both hosts | f80af0e |
 | Flat-block tiles AVX2==128 API regression case (BGRA/P216/PA16) | `tests/api_test.cpp` | guards both flat shortcuts against the 128-bit encoder | 22fda11 |
+| Vectorized compact-block entropy encode/decode (#33) | `src/vmxcodec_avx2.cpp`, `src/vmxcodec.cpp` | 4K noise hybrid CPU entropy: RTX 5090 6.96 -> 4.88 ms (encode), 5.15 -> 3.71 ms (decode); RTX A6000 11.66 -> 9.15 ms | #33 |
+| GPU Exp-Golomb entropy encode shader + Hillis-Steele parallel scans + GPU timestamps (#36, #37, #38) | `vulkan/shaders/vmx_entropy_encode.comp`, `vulkan/vmx_vulkan.cpp` | 16-case GPU-resident encode sum vs full CPU+readback: 4.2x (RTX 5090), 2.3x (RTX A6000); entropy shader -7% to -30% from parallel scans; 12–17x lower CPU time; 34/34 bit-exact incl. 4096/7680px 34-bit zero-run | b2ebc1f / 0664933 |
+| Multi-slot async pipelined encode ring (`VMX_VulkanEncodeRing`) + zero-copy `MapHostInput` + benchmark | `vulkan/vmx_vulkan.{h,cpp}`, `tests/vulkan_pipeline_bench.cpp` | RTX 5090 (pre-timing bit-exact verify): RAM Pipe d=3 1.51–1.98x over sync d=1; GPU Pipe d=3 0.18–0.98 ms at 4K; 8x 4K concurrent 1,696–4,087 FPS at 0.3–0.5 CPU cores (60–97x less CPU than 32T host); 41/41 + 22/22 bit-exact | 81a87b5 |
 
 ## Dropped (measured, do not repeat without a new angle)
 
@@ -34,6 +37,7 @@ The 16-bit IDCT rounding fix (#10) is the only approved difference from the old 
 | `-O2` instead of `-O3` | -6% | slower |
 | `-funroll-loops` | x0.983 on 9950X3D | slower |
 | Three-symbol Golomb LUT (584 of 4096 entries fit a third symbol in the 12-bit peek) | decode x0.71-0.80 (8-bit formats), hashes equal | extra count==3 branch and third write per lookup cost far more than the saved lookups |
+| Separate dedicated Vulkan DMA transfer queue (`Pipe2Q d=3`) vs single-queue ring (`Pipe1Q d=3`) | identical ms/frame on RTX 5090 & RTX A6000 | GPU compute (0.25–0.98 ms) is already shorter than 33 MiB PCIe upload (~1.4–1.6 ms), so single-queue ring achieves full overlap and works with single-queue external contexts |
 
 ## Verification matrix
 
