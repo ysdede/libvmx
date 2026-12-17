@@ -24,6 +24,7 @@
 */
 #include "pch.h"
 #include "vmxcodec_arm.h"
+#include <cstring>
 #if defined(ARM64)
 
 
@@ -1906,62 +1907,70 @@ void VMX_EncodePlaneInternal16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 #endif
 }
 
-void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
+//Deinterleaves 32 pixels (64 bytes) of YUY2 or UYVY into 32 Y, 16 U and 16 V bytes.
+static inline void VMX_Deinterleave422Block(const __m128i shuffle, const BYTE* pSrc, BYTE* pY, BYTE* pU, BYTE* pV)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(src, srcStride, size, &alignedSrc, &alignedStride, 64, 2);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, src, srcStride, size, 2);
+	__m128i uyvy1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(pSrc)), shuffle); //yyyyyyyy uuuuvvvv
+	__m128i uyvy2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(pSrc + 16)), shuffle);
+	__m128i uyvy3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(pSrc + 32)), shuffle);
+	__m128i uyvy4 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(pSrc + 48)), shuffle);
 
-	BYTE* pSrc = alignedSrc;
-	BYTE* pY = ydst;
-	BYTE* pU = udst;
-	BYTE* pV = vdst;
+	_mm_storeu_si128((__m128i*)pY, _mm_unpacklo_epi64(uyvy1, uyvy2));
+	_mm_storeu_si128((__m128i*)(pY + 16), _mm_unpacklo_epi64(uyvy3, uyvy4));
 
-	__m128i yShuffle = _mm_set_epi8(15, 11, 7, 3, 13, 9, 5, 1, 14, 12, 10, 8, 6, 4, 2, 0);
+	__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
+	__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
+	_mm_storeu_si128((__m128i*)pU, _mm_unpacklo_epi64(uv1, uv2));
+	_mm_storeu_si128((__m128i*)pV, _mm_unpackhi_epi64(uv1, uv2));
+}
+
+// Same row-tail handling as the x86 128-bit path: the last partial 32-pixel block
+// is deinterleaved from a zero-padded copy and written only up to each
+// destination stride, so it never crosses into the next row (which another
+// thread's slice may own).
+static void VMX_Deinterleave422(bool isYUY2, const BYTE* src, int srcStride,
+                                BYTE* ydst, int ystride, BYTE* udst, int ustride,
+                                BYTE* vdst, int vstride, VMX_SIZE size)
+{
+	const int width = size.width;
+	const int fullPixels = width & ~31;
+	const __m128i shuffle = isYUY2
+		? _mm_set_epi8(15, 11, 7, 3, 13, 9, 5, 1, 14, 12, 10, 8, 6, 4, 2, 0)
+		: _mm_set_epi8(14, 10, 6, 2, 12, 8, 4, 0, 15, 13, 11, 9, 7, 5, 3, 1);
 
 	for (int y = 0; y < size.height; y++)
 	{
-		for (int x = 0; x < (size.width * 2); x += 64)
+		const BYTE* rowSrc = src + static_cast<size_t>(y) * srcStride;
+		BYTE* pY = ydst + static_cast<size_t>(y) * ystride;
+		BYTE* pU = udst + static_cast<size_t>(y) * ustride;
+		BYTE* pV = vdst + static_cast<size_t>(y) * vstride;
+
+		for (int x = 0; x < fullPixels; x += 32)
+			VMX_Deinterleave422Block(shuffle, rowSrc + x * 2, pY + x, pU + (x >> 1), pV + (x >> 1));
+
+		const int rem = width - fullPixels;
+		if (rem > 0)
 		{
-			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
-			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
-			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & pSrc[x + 32]);
-			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & pSrc[x + 48]);
-
-			uyvy1 = _mm_shuffle_epi8(uyvy1, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy2 = _mm_shuffle_epi8(uyvy2, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy3 = _mm_shuffle_epi8(uyvy3, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy4 = _mm_shuffle_epi8(uyvy4, yShuffle); //yyyyyyyy uuuuvvvv
-
-			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
-			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
-
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
-			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
-			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
-
-			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
-			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
-
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
-			pU += 16;
-			pV += 16;
+			alignas(16) BYTE tailIn[64] = {};
+			alignas(16) BYTE tY[32] = {}, tU[16] = {}, tV[16] = {};
+			std::memcpy(tailIn, rowSrc + fullPixels * 2, static_cast<size_t>(rem) * 2);
+			VMX_Deinterleave422Block(shuffle, tailIn, tY, tU, tV);
+			int yAvail = ystride - fullPixels;
+			if (yAvail > 32) yAvail = 32;
+			if (yAvail > 0) std::memcpy(pY + fullPixels, tY, static_cast<size_t>(yAvail));
+			int uAvail = ustride - (fullPixels >> 1);
+			if (uAvail > 16) uAvail = 16;
+			if (uAvail > 0) std::memcpy(pU + (fullPixels >> 1), tU, static_cast<size_t>(uAvail));
+			int vAvail = vstride - (fullPixels >> 1);
+			if (vAvail > 16) vAvail = 16;
+			if (vAvail > 0) std::memcpy(pV + (fullPixels >> 1), tV, static_cast<size_t>(vAvail));
 		}
-		ydst += ystride;
-		udst += ustride;
-		vdst += vstride;
-		pSrc += alignedStride;
-		pY = ydst;
-		pU = udst;
-		pV = vdst;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, src);
+}
+
+void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
+{
+	VMX_Deinterleave422(true, src, srcStride, ydst, ystride, udst, ustride, vdst, vstride, size);
 }
 
 
@@ -1983,60 +1992,7 @@ void VMX_A16ToPlanar(BYTE* src, int srcStride, BYTE* adst, int astride, VMX_SIZE
 
 void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* udst, int ustride, BYTE* vdst, int vstride, VMX_SIZE size)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(src, srcStride, size, &alignedSrc, &alignedStride, 64, 2);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, src, srcStride, size, 2);
-
-	BYTE* pSrc = alignedSrc;
-	BYTE* pY = ydst;
-	BYTE* pU = udst;
-	BYTE* pV = vdst;
-
-	__m128i yShuffle = _mm_set_epi8(14, 10, 6, 2, 12, 8, 4, 0, 15, 13, 11, 9, 7, 5, 3, 1);
-
-	for (int y = 0; y < size.height; y++)
-	{
-		for (int x = 0; x < (size.width * 2); x += 64)
-		{
-			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
-			__m128i uyvy2 = _mm_loadu_si128((__m128i*) & pSrc[x + 16]);
-			__m128i uyvy3 = _mm_loadu_si128((__m128i*) & pSrc[x + 32]);
-			__m128i uyvy4 = _mm_loadu_si128((__m128i*) & pSrc[x + 48]);
-
-			uyvy1 = _mm_shuffle_epi8(uyvy1, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy2 = _mm_shuffle_epi8(uyvy2, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy3 = _mm_shuffle_epi8(uyvy3, yShuffle); //yyyyyyyy uuuuvvvv
-			uyvy4 = _mm_shuffle_epi8(uyvy4, yShuffle); //yyyyyyyy uuuuvvvv
-
-			__m128i y1 = _mm_unpacklo_epi64(uyvy1, uyvy2);
-			__m128i y2 = _mm_unpacklo_epi64(uyvy3, uyvy4);
-
-			_mm_storeu_si128((__m128i*) & pY[0], y1);
-			pY += 16;
-			_mm_storeu_si128((__m128i*) & pY[0], y2);
-			pY += 16;
-
-			__m128i uv1 = _mm_unpackhi_epi32(uyvy1, uyvy2); //uuuuuuuuvvvvvvvv
-			__m128i uv2 = _mm_unpackhi_epi32(uyvy3, uyvy4); //uuuuuuuuvvvvvvvv
-
-			__m128i u = _mm_unpacklo_epi64(uv1, uv2);
-			__m128i v = _mm_unpackhi_epi64(uv1, uv2);
-
-			_mm_storeu_si128((__m128i*) & pU[0], u);
-			_mm_storeu_si128((__m128i*) & pV[0], v);
-			pU += 16;
-			pV += 16;
-		}
-		ydst += ystride;
-		udst += ustride;
-		vdst += vstride;
-		pSrc += alignedStride;
-		pY = ydst;
-		pU = udst;
-		pV = vdst;
-	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, src);
+	VMX_Deinterleave422(false, src, srcStride, ydst, ystride, udst, ustride, vdst, vstride, size);
 }
 
 
@@ -3566,50 +3522,55 @@ void VMX_BGRXToUYVYInternal(BYTE* pSrc, int srcStride, BYTE* pDst, int iStride, 
 
 void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYTE* pDstU, int iStrideU, BYTE* pDstV, int iStrideV, BYTE* pDstA, int iStrideA, VMX_SIZE sz, const ShortRGB* colorTables)
 {
-	BYTE* alignedSrc;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(pSrc, srcStride, sz, &alignedSrc, &alignedStride, 64, 4);
-	VMX_CopyToAlignedStrideBuffer(alignedSrc, alignedStride, pSrc, srcStride, sz, 4);
+	// Same row-tail handling as the x86 128-bit path: full 16-pixel blocks are
+	// converted in place, and the last partial block is converted from a
+	// zero-padded copy and written only up to each destination stride. Writing
+	// a whole block there would cross into the next row, which belongs to a
+	// slice that another thread may be converting at the same time.
+	const int width = sz.width;
+	const int height = sz.height;
+	const int fullPixels = width & ~15;
+	const int rem = width - fullPixels;
 
-	BYTE* aSrc = alignedSrc;
-	__m128i* mInput = (__m128i*)aSrc;
-	int width = sz.width;
-	int height = sz.height;
-
-	BYTE* pY = pDstY;
-	BYTE* pU = pDstU;
-	BYTE* pV = pDstV;
-	// BGRX encode passes pDstA == nullptr (no alpha plane). The block converter always stores
-	// 16 alpha bytes, so send them to a scratch block instead of dereferencing null.
-	alignas(16) BYTE dummyA[16];
-	const bool hasA = (pDstA != nullptr);
-	const int aStep = hasA ? 16 : 0;
-	BYTE* pA = hasA ? pDstA : dummyA;
 	for (int y = 0; y < height; y++)
 	{
-		for (int x = 0; x < width; x += 16)
+		BYTE* s = pSrc + static_cast<size_t>(y) * srcStride;
+		BYTE* pY = pDstY + static_cast<size_t>(y) * iStrideY;
+		BYTE* pU = pDstU + static_cast<size_t>(y) * iStrideU;
+		BYTE* pV = pDstV + static_cast<size_t>(y) * iStrideV;
+		// BGRX encode passes pDstA == nullptr (no alpha plane). The block converter always
+		// stores 16 alpha bytes, so send them to a scratch block instead.
+		BYTE* pA = pDstA ? pDstA + static_cast<size_t>(y) * iStrideA : nullptr;
+		alignas(16) BYTE dummyA[16] = {};
+
+		for (int x = 0; x < fullPixels; x += 16)
+			VMX_ConvertBGRABlock(reinterpret_cast<__m128i*>(s + x * 4),
+			                     pY + x, pU + (x >> 1), pV + (x >> 1), pA ? pA + x : dummyA,
+			                     colorTables[0], colorTables[1], colorTables[2]);
+
+		if (rem > 0)
 		{
-			VMX_ConvertBGRABlock(mInput, pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
-			mInput += 4;
-			pY += 16;
-			pU += 8;
-			pV += 8;
-			pA += aStep;
+			alignas(16) BYTE tailIn[64] = {};
+			std::memcpy(tailIn, s + fullPixels * 4, static_cast<size_t>(rem) * 4);
+			alignas(16) BYTE tY[16] = {}, tU[16] = {}, tV[16] = {}, tA[16] = {};
+			VMX_ConvertBGRABlock(reinterpret_cast<__m128i*>(tailIn), tY, tU, tV, tA,
+			                     colorTables[0], colorTables[1], colorTables[2]);
+			int yAvail = iStrideY - fullPixels;
+			if (yAvail > 16) yAvail = 16;
+			if (yAvail > 0) std::memcpy(pY + fullPixels, tY, static_cast<size_t>(yAvail));
+			int uAvail = iStrideU - (fullPixels >> 1);
+			if (uAvail > 8) uAvail = 8;
+			if (uAvail > 0) std::memcpy(pU + (fullPixels >> 1), tU, static_cast<size_t>(uAvail));
+			int vAvail = iStrideV - (fullPixels >> 1);
+			if (vAvail > 8) vAvail = 8;
+			if (vAvail > 0) std::memcpy(pV + (fullPixels >> 1), tV, static_cast<size_t>(vAvail));
+			if (pA) {
+				int aAvail = iStrideA - fullPixels;
+				if (aAvail > 16) aAvail = 16;
+				if (aAvail > 0) std::memcpy(pA + fullPixels, tA, static_cast<size_t>(aAvail));
+			}
 		}
-		aSrc += alignedStride;
-		mInput = (__m128i*)aSrc;
-
-		pDstY += iStrideY;
-		pDstU += iStrideU;
-		pDstV += iStrideV;
-		if (hasA) pDstA += iStrideA;
-
-		pY = pDstY;
-		pU = pDstU;
-		pV = pDstV;
-		pA = hasA ? pDstA : dummyA;
 	}
-	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, pSrc);
 }
 
 void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
