@@ -199,7 +199,55 @@ bool RunCase(int w, int h, bool alpha, int kind, bool bench, int threads, int it
 			ok = false;
 		}
 	}
-	if (ok) printf("PASS %dx%d %-8s %s (ordered, shuffled, tight bit-exact)\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX");
+	// Slice streams coded elsewhere: split the reference frame into its slice streams, lay them out at
+	// the instance's per-slice capacity as a GPU entropy coder does, and write the frame again.
+	if (ok)
+	{
+		uint32_t dcCap = 0, acCap = 0;
+		VMX_HYBRID_QUANT_PARAMS qp{};
+		VMX_GetHybridQuantParams(re, &qp);
+		const int slices = qp.sliceCount;
+		if (VMX_GetSliceStreamCapacity(re, &dcCap, &acCap) != VMX_ERR_OK || dcCap == 0 || acCap == 0 || slices <= 0)
+		{
+			printf("FAIL %dx%d slice stream capacity\n", w, h);
+			ok = false;
+		}
+		else
+		{
+			std::vector<BYTE> dcs((size_t)slices * dcCap), acs((size_t)slices * acCap);
+			std::vector<uint32_t> lens((size_t)slices * 2u);
+			const BYTE* b = ref.data() + 3; // no DC shift in these cases: 3-byte frame header
+			bool parsed = ref[2] == slices;
+			for (int pass = 0; pass < 2 && parsed; pass++)
+				for (int i = 0; i < slices && parsed; i++)
+				{
+					uint32_t len = 0;
+					memcpy(&len, b, 4);
+					b += 4;
+					if (len > (pass ? acCap : dcCap) || b + len > ref.data() + refLen) { parsed = false; break; }
+					memcpy((pass ? acs.data() + (size_t)i * acCap : dcs.data() + (size_t)i * dcCap), b, len);
+					lens[2 * i + pass] = len;
+					b += len;
+				}
+			VMX_SetQuality(re, 85);
+			const int len = parsed ? VMX_SaveFromSliceStreams(re, planes, 0, dcs.data(), dcCap, acs.data(), acCap,
+			                                                   lens.data(), out.data(), maxStream) : -1;
+			if (len != refLen || memcmp(out.data(), ref.data(), refLen) != 0)
+			{
+				printf("FAIL %dx%d %s %s slice streams: %d vs %d bytes\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX", len, refLen);
+				ok = false;
+			}
+			// A stream one byte past the capacity is refused, as the CPU encoder refuses it.
+			lens[1] = acCap + 1u;
+			if (parsed && VMX_SaveFromSliceStreams(re, planes, 0, dcs.data(), dcCap, acs.data(), acCap,
+			                                       lens.data(), out.data(), maxStream) != 0)
+			{
+				printf("FAIL %dx%d slice stream over capacity accepted\n", w, h);
+				ok = false;
+			}
+		}
+	}
+	if (ok) printf("PASS %dx%d %-8s %s (ordered, shuffled, tight, slice streams bit-exact)\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX");
 
 	if (ok && bench)
 	{

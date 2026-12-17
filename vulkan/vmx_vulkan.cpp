@@ -632,8 +632,10 @@ static bool EnsureGpuEntropy(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx)
 
 	const uint32_t slices = ctx->sliceCount;
 	// The instance's slice stream capacities (VMX_Create): the CPU path can never write more.
-	ctx->entDcSliceWords = static_cast<uint32_t>(vmx->Slices[0]->DC.MaxStreamLength) / 4u;
-	ctx->entAcSliceWords = static_cast<uint32_t>(vmx->Slices[0]->AC.MaxStreamLength) / 4u;
+	uint32_t dcCap = 0, acCap = 0;
+	if (VMX_GetSliceStreamCapacity(vmx, &dcCap, &acCap) != VMX_ERR_OK) return false;
+	ctx->entDcSliceWords = dcCap / 4u;
+	ctx->entAcSliceWords = acCap / 4u;
 	const VkDeviceSize streamBytes = static_cast<VkDeviceSize>(slices) * (ctx->entDcSliceWords + ctx->entAcSliceWords) * 4u;
 	const VkDeviceSize hdrBytes = static_cast<VkDeviceSize>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR);
 	const VkDeviceSize acBytes = static_cast<VkDeviceSize>(ctx->totalAcWords) * sizeof(uint32_t);

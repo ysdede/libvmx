@@ -1665,6 +1665,15 @@ VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int
 	return len;
 }
 
+VMX_API VMX_ERR VMX_GetSliceStreamCapacity(VMX_INSTANCE* instance, uint32_t* dcBytes, uint32_t* acBytes)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!dcBytes || !acBytes || !instance->Slices || instance->SliceCount <= 0) return VMX_ERR_INVALID_PARAMETERS;
+	*dcBytes = (uint32_t)instance->Slices[0]->DC.MaxStreamLength;
+	*acBytes = (uint32_t)instance->Slices[0]->AC.MaxStreamLength;
+	return VMX_ERR_OK;
+}
+
 inline void VMX_EncodePlane(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_EncodePlaneInternal(instance, pPlane, s);
