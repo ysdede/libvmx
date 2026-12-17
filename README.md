@@ -28,6 +28,7 @@ Recommended: 64bit CPU with AVX2 support (Intel Haswell (2013) and newer)
 
 * Protocol & codec docs: https://www.openmediatransport.org/docs/
 * Hybrid Vulkan Compute + CPU usage guide & benchmarks: [docs/HYBRID_VULKAN.md](docs/HYBRID_VULKAN.md)
+* Android & mobile GPU guide (Vulkan 1.1, GLES 3.1, NV12 camera shader, Metal MSL): [docs/ANDROID_MOBILE.md](docs/ANDROID_MOBILE.md)
 
 ## Getting Started
 

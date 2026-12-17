@@ -92,8 +92,9 @@ if (vk) {
 ```
 
 ### Integrating into Existing GPU Engines (Vulkan / Android / Metal / DX12)
-- **Vulkan (Windows, Linux, Android):** Both shaders (`vulkan/shaders/vmx_encode_bgra.comp` and `vulkan/shaders/vmx_decode_bgra.comp`) use pure `#version 450` GLSL with **no** `int16`/`int64` storage extensions, making them compatible with desktop and mobile Vulkan 1.1+ GPUs. For maximum performance, keep `AtomicCur` (`SliceCursors`) in `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` memory (zeroed via `vkCmdFillBuffer` or a transfer copy) rather than host-visible RAM.
-- **Metal (macOS / iOS) & DirectX 12 / WebGPU:** Port only the two compute kernels to MSL/HLSL/WGSL and call `VMX_GetHybridQuantParams`, `VMX_GetHybridLayout`, `VMX_EncodeFromCompactBlocks`, and `VMX_DecodeToCompactBlocks` from `src/vmxcodec_hybrid.h`.
+- **Vulkan (Windows, Linux, Android):** All three shaders (`vmx_encode_bgra.comp`, `vmx_decode_bgra.comp`, and `vmx_encode_nv12.comp` for camera NV12 input) use pure `#version 450` GLSL with **no** `int16`/`int64`/`subgroup` extensions, making them compatible with desktop and mobile Vulkan 1.1+ GPUs. For maximum performance, keep `AtomicCur` (`SliceCursors`) in `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` memory (zeroed via `vkCmdFillBuffer` or a transfer copy) rather than host-visible RAM.
+- **Android GLES 3.1 & iOS Metal:** Pre-generated, validated `#version 310 es` compute shaders live in `vulkan/shaders/gles31/`, and all three shaders cross-compile cleanly to Metal MSL 2.1 via `spirv-cross`. See [docs/ANDROID_MOBILE.md](ANDROID_MOBILE.md) for mobile workgroup sizing, camera NV12 integration, and Android NDK CMake setup.
+- **DirectX 12 / WebGPU:** Port only the compute kernels to HLSL/WGSL and call `VMX_GetHybridQuantParams`, `VMX_GetHybridLayout`, `VMX_EncodeFromCompactBlocks`, and `VMX_DecodeToCompactBlocks` from `src/vmxcodec_hybrid.h`.
 
 ---
 
