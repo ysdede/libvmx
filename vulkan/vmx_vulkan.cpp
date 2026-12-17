@@ -881,9 +881,6 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 
 	const double t1 = NowMs();
 
-	uint64_t tsv[kTsCount] = {};
-	if (ts) ReadTimestamps(ctx, gpuEntropy ? 3u : 2u, tsv);
-
 	const uint32_t* cursors = static_cast<const uint32_t*>(ctx->encCursorHostBuf.mapped);
 	if (outNonOpaque) *outNonOpaque = (cursors[4u * ctx->sliceCount] != 0u);
 
@@ -922,6 +919,8 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 	const double t2 = NowMs();
 	if (outTiming)
 	{
+		uint64_t tsv[kTsCount] = {};
+		if (ts) ReadTimestamps(ctx, gpuEntropy ? 3u : 2u, tsv);
 		outTiming->gpuSubmitWaitMs = t1 - t0;
 		outTiming->cpuEntropyMs = t2 - t1;
 		outTiming->totalMs = t2 - t0;

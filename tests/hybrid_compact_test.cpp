@@ -238,7 +238,7 @@ bool RunCase(int w, int h, bool alpha, int kind, bool bench, int threads, int it
 				ok = false;
 			}
 			// In place: the streams already at their final positions behind a 5-byte header reserve,
-			// as a host application's output node lays them out; only the header and lengths are written.
+			// as an external GPU entropy coder lays them out; only the header and lengths are written.
 			if (parsed)
 			{
 				int fmin = 0, fmax = 0, minq = 0, dcShift = 0;

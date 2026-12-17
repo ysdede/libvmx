@@ -129,7 +129,7 @@ The table above is the GPU-resident case on one synthetic frame. `tests/vulkan_e
 measures the rest: four content types (graphics, camera-like, mixed, noise), 1080p and 4K,
 BGRA and BGRX, and both data placements:
 
-- **Source/destination on the GPU** (render engine, Unreal texture): the CPU path pays a
+- **Source/destination on the GPU** (render engine texture): the CPU path pays a
   full-frame readback (encode) or upload (decode).
 - **Source/destination in system RAM** (capture card, file, CPU renderer): the hybrid path pays a
   full-frame upload (encode) or readback (decode).
@@ -150,7 +150,7 @@ Options: `--res 1080|4k|all`, `--threads N` (default 8), `--iters N`, `--content
 `--device N`, `--cpu-entropy` (encode with the CPU entropy path instead of the default GPU entropy pass). On a software Vulkan device (llvmpipe/lavapipe, SwiftShader) it warns that GPU and transfer
 timings are not GPU speed; only the CPU-side columns are meaningful there.
 
-Results from Dec 17, 2026 (8 threads, OMT_SQ Q85, Unreal Editor and another application running on the same GPU at about
+Results from Dec 17, 2026 (8 threads, OMT_SQ Q85, 3D render workload running on the same GPU at about
 40% load, all 16 cases bit-exact). "Before" is the first run; "after" is the same machines and load once the
 compact entropy code was vectorized (#33). Speedup is CPU wall time / hybrid wall time; below 1 the CPU path is
 faster. Runs vary by about ±15% between them, so only the noise rows changed beyond that.
@@ -184,7 +184,7 @@ other within a frame.
 #### GPU entropy on the encode side
 
 Measured Dec 17, 2026 on the RTX A6000 + TR PRO 3945WX with this library path (`vmx_vulkan_e2e_bench --res all`,
-default GPU entropy against `--cpu-entropy`). Unreal Editor and another application were running on the same GPU (56–57% load),
+default GPU entropy against `--cpu-entropy`). A 3D render workload was running on the same GPU (56–57% load),
 for both runs. All cases were bit-exact. Hybrid encode with the frame on the GPU, ms per frame:
 
 | Case | Wall, CPU entropy | Wall, GPU entropy | Entropy step, CPU → GPU | Process CPU time, CPU → GPU |
