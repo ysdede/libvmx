@@ -12,6 +12,32 @@ It has since been expanded with alpha channel support and incorporated into the 
 * Optional bit-exact **Hybrid Vulkan Compute + CPU** backend (`src/vmxcodec_hybrid.h` + `vulkan/`, including GPU entropy encode and multi-slot `VMX_VulkanEncodeRing` pipelining) for GPU-resident and multi-channel workflows on Windows, Linux, and Android, plus GPU-agnostic compact-block C API for Metal/DX12/WebGPU integrations
 * Cross platform (Windows, macOS, Linux, Android/ARM64) with ARM NEON support provided via sse2neon
 
+## Performance & Benefits
+
+All CPU and Vulkan optimizations are **100% VMX1 bit-exact** (verified across 41 Vulkan hybrid/ring cases and 960 CPU matrix cells).
+
+### Key Gains
+* **CPU SIMD (`AVX2`/`BMI2`, 1080p/4K):** **1.5–2.5×** faster encode and **2.3–3.4×** faster decode vs stock `libvmx` (flat-block FDCT skip, two-symbol Exp-Golomb LUT, sparse-row IDCT, vectorized compact entropy).
+* **GPU-Resident Hybrid Encode (`VMX_VulkanEncodeRing`, GPU entropy):** **4.2×** faster than optimized CPU (+readback) and **5.6×** faster than stock on RTX 5090; **0.18–0.98 ms/frame** at 4K (`1,020–5,550 FPS` single-stream) while reducing CPU usage by **12–17×** (single-stream) to **60–97×** (8× 4K multi-channel).
+* **8× 4K Concurrent Encode (RTX 5090 + 32T host, `depth=2`):**
+  * 4K camera BGRA: **4,087 FPS** (`510.9 fps/ch`, **0.3 CPU cores**) vs CPU `774 FPS` (`96.8/ch`, **29.0 cores**)
+  * 4K mixed BGRX: **2,141 FPS** (`267.7 fps/ch`, **0.4 CPU cores**) vs CPU `763 FPS` (`95.3/ch`, **29.8 cores**)
+  * 4K mixed BGRA: **1,696 FPS** (`212.0 fps/ch`, **0.5 CPU cores**) vs CPU `579 FPS` (`72.3/ch`, **30.2 cores**)
+* **RAM-Source Pipelined Encode (`VMX_VulkanEncodeRing`, `enableHostStaging=true`):** **1.51–1.98×** faster than synchronous GPU upload; beats 8-thread CPU on high-entropy 4K (`mixed BGRA` / `noise`) while using **8–15× less CPU**. Zero-copy `VMX_VulkanEncodeRingMapHostInput()` lets capture cards write directly into pinned staging memory.
+* **GPU-Resident Hybrid Decode (`VMX_VulkanDecodeToDeviceBuffer`):** **1.5–4.1×** faster than CPU decode + upload at 4K.
+
+### When to Use CPU vs Hybrid Vulkan
+
+| Workflow | Recommended Path | Why |
+| --- | --- | --- |
+| Frame already on GPU (render engine / compositor) | **Vulkan `VMX_VulkanEncodeRing`** (GPU entropy) | Eliminates 31.6 MiB/frame 4K PCIe readback; 0.18–0.98 ms/frame, <0.5 CPU cores for 8× 4K |
+| Frame in system RAM, light content (`graphics`/`camera`) | **CPU SIMD** (`VMX_EncodeBGRA`/`BGRX`) | Uploading 33 MiB raw 4K BGRA over PCIe sets a ~1.4 ms floor; CPU finishes in 0.69–1.02 ms |
+| Frame in system RAM, heavy content or CPU-constrained host | **Vulkan `VMX_VulkanEncodeRing`** (`enableHostStaging=true`) | Matches/beats 8T CPU on 4K mixed/noise and cuts CPU load by 8–15× |
+| Decode to GPU texture/buffer | **Vulkan `VMX_VulkanDecodeToDeviceBuffer`** | Eliminates 4K raw upload; 1.5–4.1× faster than CPU + upload |
+| Decode to system RAM | **CPU SIMD** (`VMX_DecodeBGRA`/`BGRX`) | Avoids GPU readback; 1.9–2.4× faster than hybrid + readback |
+
+Full tables, methodology, and API examples: [docs/HYBRID_VULKAN.md](docs/HYBRID_VULKAN.md) and [docs/optimization-log.md](docs/optimization-log.md).
+
 ## License
 VMX is distributed under a permissive MIT license. Further details can be found in the LICENSE file
 
