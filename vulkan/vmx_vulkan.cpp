@@ -434,6 +434,10 @@ VMX_ERR VMX_VulkanPrepare(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, bool hasAlp
 	if (!ctx || !vmx) return VMX_ERR_INVALID_PARAMETERS;
 	VMX_HYBRID_QUANT_PARAMS qp{};
 	if (VMX_GetHybridQuantParams(vmx, &qp) != VMX_ERR_OK) return VMX_ERR_INVALID_INSTANCE;
+	// The shaders pad partial 16x8 macroblocks differently from the CPU encoder, so frames whose
+	// width is not a multiple of 16 are not bit-exact (e.g. 1366x768). Refuse them so callers
+	// fall back to the CPU path instead of producing a mismatching stream.
+	if (qp.width <= 0 || qp.height <= 0 || (qp.width % 16) != 0) return VMX_ERR_INVALID_PARAMETERS;
 
 	if (ctx->prepW == qp.width && ctx->prepH == qp.height && ctx->prepAlpha == hasAlpha)
 		return VMX_ERR_OK;

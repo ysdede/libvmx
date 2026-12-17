@@ -42,7 +42,9 @@ extern "C" {
 * Decode output (CPU entropy -> GPU/external inverse transform):
 *   - dc:           reconstructed DC (accumulated with predictor and scaled by 1 << dcShift)
 *   - acWordOffset: offset in uint32_t words into the plane's acWords[] buffer
-*   - maskLo:       nonzero bitmask for zigzag indices 0..31 (bit 0 is 0)
+*   - maskLo:       nonzero bitmask for zigzag indices 1..31; bit 0 is set when the block
+*                   needs the full inverse DCT (an AC symbol started inside it), even if
+*                   no AC value is nonzero, to stay bit-exact with the CPU decoder
 *   - maskHi:       nonzero bitmask for zigzag indices 32..63
 *                   When (maskLo | maskHi) == 0, the block is DC-only:
 *                   8-bit sample = clamp(((dc + 4) >> 3) + addVal, 0, 255).
