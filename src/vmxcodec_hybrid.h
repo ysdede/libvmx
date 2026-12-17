@@ -124,6 +124,14 @@ VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int
                                      const uint32_t* lengths, BYTE* dst, int maxLen);
 
 /**
+* Capacity in bytes of one slice's DC stream and of one slice's AC stream (every slice of an
+* instance has the same). A stream longer than this cannot be written by VMX_SaveTo or
+* VMX_SaveFromSliceStreams, so an external entropy coder sizes its per-slice output with it and
+* treats a longer stream as an overflow, as the CPU encoder does.
+*/
+VMX_API VMX_ERR VMX_GetSliceStreamCapacity(VMX_INSTANCE* instance, uint32_t* dcBytes, uint32_t* acBytes);
+
+/**
 * Entropy-decode loaded instance slice streams (after VMX_LoadFrom) into caller-supplied compact
 * block buffers, skipping IDCT and pixel format conversion.
 * planeCount must be 3 (Y, U, V) or 4 (Y, U, V, A).
