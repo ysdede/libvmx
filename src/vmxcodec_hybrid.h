@@ -117,6 +117,11 @@ VMX_API VMX_ERR VMX_EncodeFromCompactBlocks(VMX_INSTANCE* instance, const VMX_HY
 * describes this frame; the instance's AC streams are left empty, so a later VMX_SaveTo would not
 * reproduce it. Returns the bytes written, or 0 on error (a stream longer than the instance's
 * capacity, or maxLen too small).
+* If dcStreams and acStreams are both NULL, the streams are taken to be in dst already, at the
+* positions this function would copy them to, and only the header and lengths are written (no
+* stream copy). The frame is the header (5 bytes if VMX_GetEncodingParameters reports a dcShift
+* above 0, else 3), then every slice's DC stream as [uint32 length][bytes], then every slice's AC
+* stream the same way, all slices in order.
 */
 VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int interlaced,
                                      const BYTE* dcStreams, size_t dcSliceStride,
