@@ -46,21 +46,49 @@ Android `Camera2` / `CameraX` / `ImageReader` delivers `YUV_420_888` / NV12 buff
 - For widths not divisible by 16 (e.g. `1366×768`), `VMX_VulkanPrepare` returns `VMX_ERR_INVALID_PARAMETERS` so the caller falls back cleanly to CPU `VMX_EncodeNV12`.
 
 ### Android NDK CMake Integration
-```cmake
-add_library(vmx STATIC
-    src/vmxcodec.cpp
-    src/vmxcodec_arm.cpp
-)
-target_include_directories(vmx PUBLIC src)
-target_compile_definitions(vmx PRIVATE ARM64)
 
-# Optional Vulkan compute helper (links Android's libvulkan.so; API 24+ / Vulkan 1.1+)
+libvmx has CPU code for two Android ABIs only: `arm64-v8a` (NEON, `src/vmxcodec_arm.cpp`) and `x86_64` (SSE4.2 baseline plus AVX2 picked at runtime, `src/vmxcodec_x86.cpp` + `src/vmxcodec_avx2.cpp`; this is the ABI of the usual Android emulator). There is no 32-bit `armeabi-v7a` or `x86` path, so limit the app to the two supported ABIs in Gradle:
+
+```groovy
+android { defaultConfig { ndk { abiFilters "arm64-v8a", "x86_64" } } }
+```
+
+```cmake
+set(VMX_SOURCES src/vmxcodec.cpp)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+    list(APPEND VMX_SOURCES src/vmxcodec_arm.cpp)
+elseif(ANDROID_ABI STREQUAL "x86_64")
+    list(APPEND VMX_SOURCES src/vmxcodec_x86.cpp src/vmxcodec_avx2.cpp)
+else()
+    message(FATAL_ERROR "libvmx supports arm64-v8a and x86_64 only (got ${ANDROID_ABI})")
+endif()
+
+add_library(vmx STATIC ${VMX_SOURCES})
+target_include_directories(vmx PUBLIC src)
+# ARM64 and X64 come from src/vmxcodec.h (compiler target macros); don't define them by hand.
+if(ANDROID_ABI STREQUAL "x86_64")
+    target_compile_options(vmx PRIVATE -msse4.2 -fno-strict-aliasing)
+    set_source_files_properties(src/vmxcodec_avx2.cpp PROPERTIES
+        COMPILE_OPTIONS "-mavx2;-mbmi;-mbmi2;-mlzcnt")
+endif()
+
+# Optional Vulkan compute helper. libvulkan.so exists from API 24, but that does not
+# mean the device supports Vulkan 1.1; see the runtime check below.
 if(ANDROID_PLATFORM_LEVEL GREATER_EQUAL 24)
     target_sources(vmx PRIVATE vulkan/vmx_vulkan.cpp)
     target_include_directories(vmx PUBLIC vulkan)
     target_link_libraries(vmx PRIVATE vulkan)
 endif()
 ```
+
+### Vulkan 1.1 runtime check
+
+The embedded SPIR-V targets Vulkan 1.1, and plenty of API 24–28 devices ship only Vulkan 1.0 (or no Vulkan at all). Decide at runtime, and keep the CPU path as the fallback:
+
+- `VMX_VulkanCreateStandalone` skips devices that report less than 1.1 and returns `nullptr` if none is left. `VMX_VulkanCreateExternal` returns `nullptr` when the given physical device reports less than 1.1. Treat `nullptr` as "use the CPU encode/decode".
+- If you wrap your own device, create your `VkInstance` with `apiVersion = VK_API_VERSION_1_1`. A device's version is capped by the instance's, so a 1.0 instance can't run these shaders even on a 1.1 GPU.
+- On the Java/Kotlin side you can check before loading anything: `packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x401000)` is true only for Vulkan 1.1 or newer.
+- `VMX_VulkanPrepare` can still refuse a given frame size (width not a multiple of 16); fall back to the CPU for that stream too.
 
 ---
 

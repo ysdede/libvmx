@@ -319,6 +319,12 @@ VMX_VulkanContext* VMX_VulkanCreateExternal(VkPhysicalDevice physDev, VkDevice d
 	ctx->queueFamily = queueFamilyIndex;
 	VkPhysicalDeviceProperties props{};
 	vkGetPhysicalDeviceProperties(physDev, &props);
+	// The embedded SPIR-V targets Vulkan 1.1; a 1.0-only device must fall back to the CPU path.
+	if (props.apiVersion < VK_API_VERSION_1_1)
+	{
+		delete ctx;
+		return nullptr;
+	}
 	strncpy(ctx->deviceName, props.deviceName, sizeof(ctx->deviceName) - 1);
 	if (!CreatePipelines(ctx))
 	{
@@ -351,20 +357,29 @@ VMX_VulkanContext* VMX_VulkanCreateStandalone(int deviceIndex)
 	std::vector<VkPhysicalDevice> devs(devCount);
 	vkEnumeratePhysicalDevices(ctx->instance, &devCount, devs.data());
 
-	VkPhysicalDevice picked = devs[0];
+	// The embedded SPIR-V targets Vulkan 1.1, so devices that only report 1.0 are skipped.
+	auto supports11 = [](VkPhysicalDevice d) {
+		VkPhysicalDeviceProperties p{};
+		vkGetPhysicalDeviceProperties(d, &p);
+		return p.apiVersion >= VK_API_VERSION_1_1;
+	};
+	VkPhysicalDevice picked = VK_NULL_HANDLE;
 	if (deviceIndex >= 0 && (uint32_t)deviceIndex < devCount)
 	{
-		picked = devs[deviceIndex];
+		if (supports11(devs[deviceIndex])) picked = devs[deviceIndex];
 	}
 	else
 	{
 		for (auto d : devs)
 		{
+			if (!supports11(d)) continue;
 			VkPhysicalDeviceProperties p{};
 			vkGetPhysicalDeviceProperties(d, &p);
+			if (picked == VK_NULL_HANDLE) picked = d;
 			if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { picked = d; break; }
 		}
 	}
+	if (picked == VK_NULL_HANDLE) { VMX_VulkanDestroy(ctx); return nullptr; }
 	ctx->physDev = picked;
 	VkPhysicalDeviceProperties props{};
 	vkGetPhysicalDeviceProperties(picked, &props);
