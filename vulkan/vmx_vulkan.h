@@ -108,6 +108,10 @@ bool VMX_VulkanCopyBufferSync(VMX_VulkanContext* ctx, VkBuffer src, VkBuffer dst
 // across multiple frames in flight. Multiple VMX_VulkanEncodeRing instances
 // (e.g. multi-channel 4K60 streams) may safely share one VMX_VulkanContext
 // across threads; queue submissions are serialized internally.
+//
+// Threading: one ring (and the VMX_INSTANCE passed with it) belongs to one thread at a time; do not
+// submit to it from one thread and wait on it from another without your own locking. Destroy every
+// ring before VMX_VulkanDestroy of its context.
 // ---------------------------------------------------------------------------
 struct VMX_VulkanEncodeRing;
 
@@ -143,8 +147,14 @@ bool VMX_VulkanEncodeRingSubmitHost(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vm
                                     uint32_t strideBytes = 0);
 
 // Wait for `slotIndex` to finish on the GPU and frame the resulting VMX1 bitstream into dstBitstream.
-// Ensures the VMX1 header quality matches the quantization matrix used at submit time and runs
-// adaptive bitrate update (same as VMX_SaveTo). Falls back to CPU entropy automatically on overflow.
+// The frame is written with the quality and DC shift that were on `vmx` when it was submitted, so the
+// VMX1 header matches the GPU quantization. The settings you have on `vmx` are left as they are, and the
+// adaptive bitrate step (VMX_SetEncodingParameters targets) is then applied to them, as VMX_SaveTo does.
+// Frames complete in the order you Wait for them, so with depth N the quality reacts to the size of
+// a frame up to N-1 frames later than the synchronous calls do.
+// A device source buffer must stay unchanged until Wait returns (the GPU reads it until then).
+// Falls back to CPU entropy automatically on overflow, from the slot's own data: the source buffer is
+// not read again after the GPU has finished with it.
 // Returns encoded byte count (>0 on success, 0 on error or if slot was not in flight).
 int VMX_VulkanEncodeRingWait(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int slotIndex,
                              BYTE* dstBitstream, int maxBitstreamLen,
