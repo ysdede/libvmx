@@ -80,4 +80,7 @@ if(VMX_BUILD_VULKAN)
     target_link_libraries(vmx_vulkan_hybrid_test PRIVATE vmx_vulkan)
     add_test(NAME vmx_vulkan_hybrid_test COMMAND vmx_vulkan_hybrid_test)
     set_tests_properties(vmx_vulkan_hybrid_test PROPERTIES TIMEOUT 180)
+    # End-to-end GPU vs CPU benchmark (not a test): vmx_vulkan_e2e_bench --help
+    add_executable(vmx_vulkan_e2e_bench vulkan_e2e_bench.cpp)
+    target_link_libraries(vmx_vulkan_e2e_bench PRIVATE vmx_vulkan)
 endif()
