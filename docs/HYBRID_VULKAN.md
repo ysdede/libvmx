@@ -101,6 +101,37 @@ if (vk) {
 }
 ```
 
+### Pipelined & Multi-Channel Encode Ring (`VMX_VulkanEncodeRing`)
+
+The synchronous `VMX_VulkanEncodeFromDeviceBuffer` call waits on a fence before returning, so each frame pays the full submit → compute → fence round trip sequentially. For high-FPS or multi-channel 4K streams, `VMX_VulkanEncodeRing` maintains `depth` (1–8, typically 2–3) independent slot pipelines (command buffer, fence, device-local compact buffers, host-cached stream output, and optional pinned host-staging upload buffer) on a single `VMX_VulkanContext`:
+
+```cpp
+// GPU-resident ring (enableHostStaging=false) or RAM-input ring (enableHostStaging=true).
+VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, /*hasAlpha=*/true,
+                                                        /*depth=*/3, /*enableHostStaging=*/false);
+if (ring) {
+    const int depth = VMX_VulkanEncodeRingDepth(ring);
+    for (int i = 0; i < totalFrames; i++) {
+        int slot = i % depth;
+        if (i >= depth) {
+            int len = VMX_VulkanEncodeRingWait(ring, enc, slot, dstBuf, dstCap);
+            // send/write VMX1 frame (len bytes)
+        }
+        VMX_VulkanEncodeRingSubmitDeviceBuffer(ring, enc, slot, gpuFrameBuf[slot], sz.width);
+    }
+    // Drain remaining in-flight slots
+    for (int i = 0; i < depth; i++) {
+        int slot = (totalFrames + i) % depth;
+        int len = VMX_VulkanEncodeRingWait(ring, enc, slot, dstBuf, dstCap);
+    }
+    VMX_VulkanDestroyEncodeRing(ring);
+}
+```
+
+- **Zero-copy RAM staging:** Create the ring with `enableHostStaging = true`, let your capture card or decoder write directly into `VMX_VulkanEncodeRingMapHostInput(ring, slot)`, and call `VMX_VulkanEncodeRingSubmitHost(ring, enc, slot, nullptr)` to avoid an extra CPU `memcpy`.
+- **Multi-channel concurrency:** Multiple threads can each own a `VMX_INSTANCE*` + `VMX_VulkanEncodeRing*` sharing a single `VMX_VulkanContext*`; queue submissions are serialized internally.
+- **Adaptive bitrate safety:** Each slot records the quantization quality active at submit time and restores it in `VMX_VulkanEncodeRingWait` before framing, ensuring the VMX1 header always matches the GPU quantization matrix. If a slice stream overflows, `Wait` falls back automatically to CPU entropy.
+
 ### Integrating into Existing GPU Engines (Vulkan / Android / Metal / DX12)
 - **Vulkan (Windows, Linux, Android):** All three shaders (`vmx_encode_bgra.comp`, `vmx_decode_bgra.comp`, and `vmx_encode_nv12.comp` for camera NV12 and NV21 input) use pure `#version 450` GLSL with **no** `int16`/`int64`/`subgroup` extensions, making them compatible with desktop and mobile Vulkan 1.1+ GPUs. For maximum performance, keep `AtomicCur` (`SliceCursors`) in `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` memory (zeroed via `vkCmdFillBuffer` or a transfer copy) rather than host-visible RAM.
 - **Android GLES 3.1 & iOS Metal:** Pre-generated, validated `#version 310 es` compute shaders live in `vulkan/shaders/gles31/`, and all three shaders cross-compile cleanly to Metal MSL 2.1 via `spirv-cross`. See [docs/ANDROID_MOBILE.md](ANDROID_MOBILE.md) for mobile workgroup sizing, camera NV12 / NV21 integration, and Android NDK CMake setup.
@@ -207,4 +238,54 @@ went from 1.0–1.9× (0.97× on 4K noise BGRA) to 1.6–3.9×. With the frame i
 than the hybrid path saves at 1080p (0.31–0.70×) and on 4K graphics and camera content (0.51–0.68×); 4K mixed BGRA is
 about even (1.02×) and 4K noise is ahead (1.44–1.94×). Decode is unchanged.
 
-The entropy shader's per-plane prefix scans still run on one thread per workgroup, so the dispatch has room left.
+### Pipelined & multi-channel benchmark (`vmx_vulkan_pipeline_bench`)
+
+`tests/vulkan_pipeline_bench.cpp` benchmarks the public `VMX_VulkanEncodeRing` API across a 4-frame rotating pool
+(~132 MiB at 4K, larger than CPU L3 cache). Bit-exactness against CPU `VMX_EncodeBGRA`/`VMX_EncodeBGRX` is verified
+in a pre-timing pass so verification overhead (`memcmp`) is excluded from the timed window.
+
+```powershell
+cmake -S tests -B build-vk -G "Visual Studio 17 2022" -A x64 -DVMX_BUILD_VULKAN=ON
+cmake --build build-vk --config Release --target vmx_vulkan_pipeline_bench
+.\build-vk\Release\vmx_vulkan_pipeline_bench.exe
+```
+
+Measured on an idle **NVIDIA GeForce RTX 5090 + AMD Ryzen 9 9950X3D (32 threads)**, OMT_SQ Q85, all 22 single-stream
+and multi-channel cases verified bit-exact (`yes`):
+
+#### Single-stream pipelined encode (ms/frame, lower is better)
+
+`RAM ZeroCopy d=3` models a producer (e.g. capture card or decoder) writing directly into
+`VMX_VulkanEncodeRingMapHostInput` and submitting with `srcHostPixels = nullptr`.
+
+| Size | Content | Fmt | Stream MB | CPU 8T (RAM) | RAM Sync d=1 | RAM Pipe d=3 | RAM ZeroCopy d=3 | GPU Sync d=1 | GPU Pipe d=3 | CPU ms: CPU → RAM Pipe |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1080p | graphics | BGRX | 0.07 | 0.09 | 0.76 | 0.41 | 0.41 | 0.15 | **0.10** | 0.64 → 0.37 |
+| 1080p | camera | BGRA | 0.08 | 0.21 | 0.79 | 0.40 | 0.40 | 0.13 | **0.09** | 1.51 → 0.37 |
+| 1080p | mixed | BGRA | 1.68 | 0.61 | 0.99 | 0.58 | 0.56 | 0.36 | **0.25** | 4.32 → 0.46 |
+| 1080p | noise | BGRA | 2.69 | 0.91 | 1.08 | 0.64 | 0.63 | 0.45 | **0.32** | 6.78 → 0.46 |
+| 4K | graphics | BGRX | 0.23 | 0.69 | 2.84 | 1.88 | 1.46 | 0.30 | **0.24** | 5.29 → 1.85 |
+| 4K | camera | BGRX | 0.07 | 0.74 | 2.84 | 1.70 | 1.41 | 0.25 | **0.18** | 5.68 → 1.67 |
+| 4K | camera | BGRA | 0.11 | 1.02 | 2.84 | 1.62 | 1.46 | 0.31 | **0.25** | 7.75 → 1.56 |
+| 4K | mixed | BGRX | 3.25 | 1.52 | 3.52 | 1.86 | 1.69 | 0.62 | **0.46** | 11.71 → 1.74 |
+| 4K | mixed | BGRA | 4.69 | 2.06 | 3.30 | 2.03 | 1.81 | 0.80 | **0.59** | 15.93 → 1.89 |
+| 4K | noise | BGRA | 10.51 | 3.94 | 3.85 | 2.34 | 2.20 | 1.28 | **0.98** | 30.45 → 1.99 |
+
+#### Multi-channel 4K concurrent encode scaling (RTX 5090 + 32T host, `depth=2` per channel)
+
+| Content | Fmt | Channels | CPU Total FPS (per-ch / cores) | RAM Pipe Total FPS (per-ch / cores) | GPU-Res Pipe Total FPS (per-ch / cores) |
+| --- | --- | ---: | --- | --- | --- |
+| camera | BGRA | 1 | 1374 fps (1374.2/ch, 25.5 cores) | 586 fps (586.0/ch, 1.0 cores) | **3555 fps** (3555.0/ch, 0.2 cores) |
+| camera | BGRA | 4 | 918 fps (229.5/ch, 29.4 cores) | 588 fps (146.9/ch, 2.3 cores) | **4077 fps** (1019.2/ch, 0.2 cores) |
+| camera | BGRA | 8 | 774 fps (96.8/ch, 29.0 cores) | 601 fps (75.2/ch, 2.4 cores) | **4087 fps** (510.9/ch, 0.3 cores) |
+| mixed | BGRX | 1 | 1148 fps (1147.7/ch, 24.5 cores) | 520 fps (520.4/ch, 0.9 cores) | **2028 fps** (2027.5/ch, 0.3 cores) |
+| mixed | BGRX | 4 | 868 fps (217.1/ch, 28.7 cores) | 511 fps (127.8/ch, 2.2 cores) | **2134 fps** (533.6/ch, 0.3 cores) |
+| mixed | BGRX | 8 | 763 fps (95.3/ch, 29.8 cores) | 521 fps (65.1/ch, 2.7 cores) | **2141 fps** (267.7/ch, 0.4 cores) |
+| mixed | BGRA | 1 | 890 fps (890.2/ch, 24.6 cores) | 502 fps (501.7/ch, 0.9 cores) | **1601 fps** (1600.9/ch, 0.3 cores) |
+| mixed | BGRA | 4 | 658 fps (164.6/ch, 29.0 cores) | 475 fps (118.8/ch, 2.5 cores) | **1557 fps** (389.3/ch, 0.7 cores) |
+| mixed | BGRA | 8 | 579 fps (72.3/ch, 30.2 cores) | 481 fps (60.1/ch, 3.7 cores) | **1696 fps** (212.0/ch, 0.5 cores) |
+
+**Selection policy summary:**
+- **Frame already on GPU:** Always prefer `VMX_VulkanEncodeRing` (GPU entropy). Pipelining pushes 4K encode to **0.18–0.98 ms/frame** and **1,696–4,087 aggregate FPS across 8× 4K streams** using **0.3–0.5 CPU cores** (60–97× less CPU than full-host CPU encoding).
+- **Frame in system RAM:** For light content (`graphics` / `camera`), CPU SIMD remains faster because uploading 33 MiB of raw 4K BGRA over PCIe sets a ~1.4 ms floor even with zero-copy staging. For high-entropy content (`mixed BGRA` / `noise`) or CPU-constrained hosts, `RAM Pipe d=3` is **1.5–2.0× faster** than synchronous GPU upload, matches or beats 8-thread CPU on heavy frames, and cuts CPU time by **8–15×**.
+- **Decode:** Use hybrid GPU decode (`VMX_VulkanDecodeToDeviceBuffer`) when the destination is GPU memory; use CPU SIMD when the destination is system RAM.

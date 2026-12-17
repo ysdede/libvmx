@@ -84,6 +84,9 @@ if(VMX_BUILD_VULKAN)
     # End-to-end GPU vs CPU benchmark (not a test): vmx_vulkan_e2e_bench --help
     add_executable(vmx_vulkan_e2e_bench vulkan_e2e_bench.cpp)
     target_link_libraries(vmx_vulkan_e2e_bench PRIVATE vmx_vulkan)
+    # Pipelined & multi-channel encode ring benchmark (not a test): vmx_vulkan_pipeline_bench --help
+    add_executable(vmx_vulkan_pipeline_bench vulkan_pipeline_bench.cpp)
+    target_link_libraries(vmx_vulkan_pipeline_bench PRIVATE vmx_vulkan)
     # Memory-type diagnostic for the hybrid entropy stage (compiles vmx_vulkan.cpp into itself)
     add_executable(vmx_vulkan_mem_probe vulkan_mem_probe.cpp)
     target_include_directories(vmx_vulkan_mem_probe PRIVATE ../src ../vulkan)
