@@ -508,6 +508,40 @@ static void test_preview_apis() {
     }
 }
 
+// Rows only need byte alignment: the same frame read from a 16-byte aligned buffer and from rows that
+// start at odd offsets (stride 4 mod 16, base offset 4) must convert to the same UYVY bytes. Under the
+// UBSan build this also catches a row pointer being treated as a 16-byte aligned __m128i*.
+static void test_bgrx_to_uyvy_unaligned_rows() {
+    const int widths[] = {17, 18, 31, 33, 100};
+    for (int w : widths) {
+        const int h = 6;
+        const int alignedStride = (w * 4 + 15) & ~15;
+        const int oddStride = w * 4 + 4;
+        std::vector<BYTE> alignedSrc(static_cast<size_t>(alignedStride) * h + 64, 0);
+        std::vector<BYTE> alignedPrev(alignedSrc.size(), 0);
+        std::vector<BYTE> oddSrc(static_cast<size_t>(oddStride) * h + 64, 0);
+        std::vector<BYTE> oddPrev(oddSrc.size(), 0);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w * 4; ++x) {
+                const BYTE v = static_cast<BYTE>((y * 131 + x * 29 + 7) & 255);
+                const BYTE pv = (x % 61 == 0) ? static_cast<BYTE>(v ^ 0x40) : v;
+                alignedSrc[static_cast<size_t>(y) * alignedStride + x] = v;
+                alignedPrev[static_cast<size_t>(y) * alignedStride + x] = pv;
+                oddSrc[4 + static_cast<size_t>(y) * oddStride + x] = v;
+                oddPrev[4 + static_cast<size_t>(y) * oddStride + x] = pv;
+            }
+        const int dstStride = w * 2 + 32;
+        VMX_SIZE sz{w, h};
+        std::vector<BYTE> a(static_cast<size_t>(dstStride) * h, 0x5A), b(a), ca(a), cb(a);
+        VMX_BGRXToUYVY(alignedSrc.data(), alignedStride, a.data(), dstStride, sz);
+        VMX_BGRXToUYVY(oddSrc.data() + 4, oddStride, b.data(), dstStride, sz);
+        expect(a == b, "BGRXToUYVY from unaligned rows matches aligned rows");
+        const int chA = VMX_BGRXToUYVYConditional(alignedSrc.data(), alignedPrev.data(), alignedStride, ca.data(), dstStride, sz);
+        const int chB = VMX_BGRXToUYVYConditional(oddSrc.data() + 4, oddPrev.data() + 4, oddStride, cb.data(), dstStride, sz);
+        expect(chA == chB && ca == cb, "BGRXToUYVYConditional from unaligned rows matches aligned rows");
+    }
+}
+
 static void test_bgrx_to_uyvy() {
     const int widths[] = {16, 18, 32, 64, 322};
     const int heights[] = {2, 16, 720};
@@ -736,6 +770,7 @@ int main() {
     test_encoding_modes();
     test_preview_apis();
     test_bgrx_to_uyvy();
+    test_bgrx_to_uyvy_unaligned_rows();
     test_psnr();
     test_save_load_contract();
     test_save_rejects_negative_slice_len();
