@@ -1,6 +1,7 @@
 #version 450
 /*
  * MIT License — Bit-exact VMX 8-bit NV12 (camera YUV 4:2:0) -> compact quantized coefficients
+ * Also encodes NV21 (chroma pairs stored V,U, as many Android cameras deliver) when PlaneBlockCols.w != 0.
  * Vulkan 1.1+ / GLES 3.1 compute shader (NV12->YUV422 + 8x8 Integer FDCT + Quant + ZigZag + Per-slice compaction).
  *
  * Mobile-tuned 64-thread workgroup (8x8):
@@ -40,7 +41,7 @@ layout(std140, binding = 4) uniform EncodeNV12ParamsBlock {
     uint DcShift;
     uint UvOffsetBytes;
 
-    uvec4 PlaneBlockCols;      // (Y, U, V, 0)
+    uvec4 PlaneBlockCols;      // (Y, U, V, SwapUV): SwapUV != 0 reads NV21 (V,U pairs)
     uvec4 PlaneHdrBase;        // block index base in OutHdr.Blocks
     uvec4 PlaneAcBase;         // uint32 word base in OutAc.Words
     uvec4 PlaneSliceAcStride;  // uint32 words per slice per plane
@@ -149,8 +150,9 @@ void main() {
     int vVal = 128;
     if ((uvX * 2u) < Params.Width && uvY < (Params.Height >> 1u)) {
         uint uvOff = Params.UvOffsetBytes + uvY * Params.StrideUVBytes + uvX * 2u;
-        uVal = loadByte(uvOff);
-        vVal = loadByte(uvOff + 1u);
+        uint swapUV = (Params.PlaneBlockCols.w != 0u) ? 1u : 0u;
+        uVal = loadByte(uvOff + swapUV);
+        vVal = loadByte(uvOff + 1u - swapUV);
     }
     sBlk[2][ty * 8u + tx] = uVal;
     sBlk[3][ty * 8u + tx] = vVal;

@@ -17,6 +17,7 @@ VMX_DecodePreviewUYVA
 VMX_EncodeUYVY
 VMX_EncodeYUY2
 VMX_EncodeNV12
+VMX_EncodeNV21
 VMX_EncodeYV12
 VMX_EncodeBGRA
 VMX_EncodeBGRX

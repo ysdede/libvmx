@@ -1723,8 +1723,13 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_NV12:
+		case VMX_IMAGE_NV21:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
 			{
+				//NV21 is NV12 with the chroma pairs stored V,U: deinterleave it the same way and swap the destinations.
+				const bool swapUV = instance->ImageFormat == VMX_IMAGE_NV21;
+				VMX_PLANE& cu = swapUV ? v : u;
+				VMX_PLANE& cv = swapUV ? u : v;
 				//When the Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane stride), full
 				//slices encode Y straight from the image (the encoder only reads it), which saves copying it first.
 				//The last, partial slice still goes through the plane buffer.
@@ -1738,8 +1743,8 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 					VMX_NV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
 						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
 						d ? nullptr : y.Data + s->Offset[0], y.Stride,
-						u.Data + s->Offset[1], u.Stride,
-						v.Data + s->Offset[2], v.Stride, s->PixelSize);
+						cu.Data + s->Offset[swapUV ? 2 : 1], cu.Stride,
+						cv.Data + s->Offset[swapUV ? 1 : 2], cv.Stride, s->PixelSize);
 					VMX_EncodePlane(instance, d ? &yd : &y, s);
 					VMX_EncodePlane(instance, &u, s);
 					VMX_EncodePlane(instance, &v, s);
@@ -1946,6 +1951,12 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_NV12:
+		case VMX_IMAGE_NV21:
+		{
+			//NV21 is NV12 with the chroma pairs stored V,U: deinterleave it the same way and swap the destinations.
+			const bool swapUV = instance->ImageFormat == VMX_IMAGE_NV21;
+			VMX_PLANE& cu = swapUV ? v : u;
+			VMX_PLANE& cv = swapUV ? u : v;
 			sourceStrideU = instance->ImageStrideU << 1;
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
 			offsetU = 0;
@@ -1957,13 +1968,14 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 				VMX_NV12ToPlanar(instance->ImageData + (i * sliceStride) + offset, sourceStride,
 					instance->ImageDataU + (i * sliceStrideU) + offsetU, sourceStrideU,
 					y.Data + s->Offset[0], y.Stride,
-					u.Data + s->Offset[1], u.Stride,
-					v.Data + s->Offset[2], v.Stride, s->PixelSizeInterlaced);
+					cu.Data + s->Offset[swapUV ? 2 : 1], cu.Stride,
+					cv.Data + s->Offset[swapUV ? 1 : 2], cv.Stride, s->PixelSizeInterlaced);
 				VMX_EncodePlane(instance, &y, s);
 				VMX_EncodePlane(instance, &u, s);
 				VMX_EncodePlane(instance, &v, s);
 			}
 			break;
+		}
 		case VMX_IMAGE_YV12:
 			sourceStrideU = instance->ImageStrideU << 1;
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT);
@@ -2147,6 +2159,21 @@ VMX_API VMX_ERR VMX_EncodeNV12(VMX_INSTANCE* instance, BYTE* srcY, int srcStride
 	instance->ImageDataU = srcUV;
 	instance->ImageStrideU = srcStrideUV;
 	instance->ImageFormat = VMX_IMAGE_NV12;
+	VMX_ConfigureInterlaced(instance, interlaced);
+	VMX_EncodePlanes(instance);
+	return VMX_ERR_OK;
+}
+
+VMX_API VMX_ERR VMX_EncodeNV21(VMX_INSTANCE* instance, BYTE* srcY, int srcStrideY, BYTE* srcVU, int srcStrideVU, int interlaced)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (srcStrideY < (instance->Planes[0].Size.width)) return VMX_ERR_INVALID_PARAMETERS;
+	VMX_ResetStream(instance);
+	instance->ImageData = srcY;
+	instance->ImageStride = srcStrideY;
+	instance->ImageDataU = srcVU;
+	instance->ImageStrideU = srcStrideVU;
+	instance->ImageFormat = VMX_IMAGE_NV21;
 	VMX_ConfigureInterlaced(instance, interlaced);
 	VMX_EncodePlanes(instance);
 	return VMX_ERR_OK;
