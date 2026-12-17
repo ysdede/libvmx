@@ -178,21 +178,28 @@ other within a frame.
 
 #### GPU entropy on the encode side
 
-Measured Dec 17, 2026 on the RTX A6000 + TR PRO 3945WX with Unreal Editor and Nodos running (GPU 38–51% busy),
-with the standalone prototype of the entropy shader (#35). "CPU entropy" is the hybrid path above; "GPU entropy" runs
-the entropy shader after the encode pass. All output was byte-identical. Hybrid encode wall time, ms per frame:
+Measured Dec 17, 2026 on the RTX A6000 + TR PRO 3945WX with this library path (`vmx_vulkan_e2e_bench --res all`,
+default GPU entropy against `--cpu-entropy`). Unreal Editor and Nodos were running on the same GPU (56–57% load),
+for both runs. All cases were bit-exact. Hybrid encode with the frame on the GPU, ms per frame:
 
-| Case | CPU entropy | GPU entropy |
-| --- | ---: | ---: |
-| 4K noise BGRX | 12.30 | 3.60 |
-| 4K noise BGRA | 16.47 | 5.49 |
-| 4K graphics BGRX | 2.10 | 1.15 |
-| 4K graphics BGRA | 2.27 | 1.92 |
-| 1080p noise BGRX | 3.41 | 1.10 |
-| 1080p noise BGRA | 4.89 | 1.72 |
-| 1080p graphics BGRX | 0.59 | 0.46 |
-| 1080p graphics BGRA | 0.79 | 0.58 |
+| Case | Wall, CPU entropy | Wall, GPU entropy | Entropy step, CPU → GPU | Process CPU time, CPU → GPU |
+| --- | ---: | ---: | ---: | ---: |
+| 1080p graphics BGRA | 0.92 | 0.79 | 0.28 → 0.10 | 1.32 → 0.26 |
+| 1080p camera BGRA | 1.10 | 0.75 | 0.26 → 0.10 | 1.25 → 0.27 |
+| 1080p mixed BGRA | 1.86 | 0.91 | 0.76 → 0.17 | 3.68 → 0.35 |
+| 1080p noise BGRA | 3.95 | 1.19 | 2.79 → 0.26 | 16.56 → 1.12 |
+| 1080p noise BGRX | 2.97 | 1.08 | 1.97 → 0.30 | 10.04 → 0.47 |
+| 4K graphics BGRA | 2.69 | 1.77 | 1.09 → 0.23 | 4.20 → 0.43 |
+| 4K camera BGRA | 2.96 | 1.45 | 0.79 → 0.24 | 3.87 → 0.45 |
+| 4K mixed BGRA | 4.80 | 1.76 | 1.85 → 0.33 | 13.24 → 1.15 |
+| 4K mixed BGRX | 2.72 | 1.24 | 1.00 → 0.31 | 6.30 → 0.50 |
+| 4K noise BGRA | 12.18 | 4.02 | 8.85 → 0.89 | 63.09 → 2.82 |
+| 4K noise BGRX | 7.88 | 2.45 | 5.25 → 0.48 | 38.99 → 2.22 |
 
-In those prototype runs, about 1.6–2.7 ms of the 4K noise time was a second CPU copy of the streams that the library
-path no longer makes (`VMX_SaveFromSliceStreams` copies each stream once, straight into the frame). The entropy
-dispatch itself took 0.9–1.1 ms at 4K noise; its per-plane prefix scans still run on one thread per workgroup.
+"Entropy step" with GPU entropy is the CPU framing (`VMX_SaveFromSliceStreams`); the entropy shader's own time is
+inside the GPU wait, which did not grow. Against the plain CPU encoder the hybrid encode with the frame on the GPU
+went from 1.0–1.9× (0.97× on 4K noise BGRA) to 1.6–3.9×. With the frame in system RAM the upload still costs more
+than the hybrid path saves at 1080p (0.31–0.70×) and on 4K graphics and camera content (0.51–0.68×); 4K mixed BGRA is
+about even (1.02×) and 4K noise is ahead (1.44–1.94×). Decode is unchanged.
+
+The entropy shader's per-plane prefix scans still run on one thread per workgroup, so the dispatch has room left.
