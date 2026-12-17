@@ -2,8 +2,9 @@
  * MIT License
  *
  * Generic Vulkan 1.1+ hybrid compute backend for libvmx.
- * Runs RGB<->YUV4224 and bit-exact 8x8 integer FDCT/IDCT on the GPU while
- * delegating Exp-Golomb entropy coding to libvmx's AVX2/AVX-512 CPU path.
+ * Runs RGB<->YUV4224 and bit-exact 8x8 integer FDCT/IDCT on the GPU. Encode also runs the
+ * Exp-Golomb entropy coding on the GPU by default (see VMX_VulkanSetGpuEntropy); decode
+ * entropy runs on libvmx's AVX2/AVX-512 CPU path.
  */
 #pragma once
 
@@ -15,9 +16,10 @@
 
 struct VMX_VulkanTiming {
 	double gpuSubmitWaitMs = 0.0;
-	double cpuEntropyMs = 0.0;
+	double cpuEntropyMs = 0.0;     // encode with GPU entropy: writing the frame from the GPU's slice streams
 	double totalMs = 0.0;
-	size_t compactReadOrWriteBytes = 0;
+	size_t compactReadOrWriteBytes = 0; // encode with GPU entropy: slice stream bytes read back instead
+	bool gpuEntropy = false;       // encode: the entropy coding ran on the GPU for this frame
 };
 
 struct VMX_VulkanContext;
@@ -40,10 +42,20 @@ VkPhysicalDevice VMX_VulkanGetPhysicalDevice(const VMX_VulkanContext* ctx);
 VkQueue VMX_VulkanGetQueue(const VMX_VulkanContext* ctx);
 uint32_t VMX_VulkanGetQueueFamily(const VMX_VulkanContext* ctx);
 
+// Encode entropy coding on the GPU (default: on). When on, the compact blocks stay in VRAM, a
+// second compute pass codes each slice's DC and AC streams bit-exactly as the CPU does, and only
+// the coded streams are read back, so the CPU just writes the frame. When off, or for a frame whose
+// streams would not fit the instance's slice capacity, the encode uses the CPU entropy path.
+// The entropy shader needs 256 invocations per workgroup and 5 storage buffers. On a device without
+// them the context is still created, encodes use CPU entropy and VMX_VulkanGetGpuEntropy returns false.
+void VMX_VulkanSetGpuEntropy(VMX_VulkanContext* ctx, bool enable);
+bool VMX_VulkanGetGpuEntropy(const VMX_VulkanContext* ctx);
+
 // Ensure internal staging/scratch buffers are allocated for (width, height, hasAlpha).
 VMX_ERR VMX_VulkanPrepare(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, bool hasAlpha);
 
-// Hybrid Encode: GPU (BGRA device buffer -> YUV4224 + FDCT + Quant + Compact) -> CPU entropy -> VMX_SaveTo.
+// Hybrid Encode: GPU (BGRA device buffer -> YUV4224 + FDCT + Quant + Compact -> entropy, see
+// VMX_VulkanSetGpuEntropy) -> CPU writes the frame (as VMX_SaveTo).
 // Returns encoded byte count (>0 on success, 0 on error).
 // If outNonOpaque is non-null, receives whether any pixel had alpha != 255 (when hasAlpha=true).
 int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
@@ -53,8 +65,9 @@ int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                      VMX_VulkanTiming* outTiming = nullptr);
 
 // Hybrid NV12 Encode (mobile/camera YUV 4:2:0 input):
-// GPU (NV12 device buffer: Y at byte 0, interleaved UV at uvOffsetBytes -> FDCT + Quant + Compact)
-// -> CPU entropy -> VMX_SaveTo. Bit-exact with VMX_EncodeNV12 for width%16 == 0 and even height.
+// GPU (NV12 device buffer: Y at byte 0, interleaved UV at uvOffsetBytes -> FDCT + Quant + Compact
+// -> entropy, see VMX_VulkanSetGpuEntropy) -> CPU writes the frame (as VMX_SaveTo).
+// Bit-exact with VMX_EncodeNV12 for width%16 == 0 and even height.
 // Returns encoded byte count (>0 on success, 0 on error).
 int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                          VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,

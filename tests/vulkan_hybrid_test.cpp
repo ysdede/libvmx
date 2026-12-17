@@ -22,9 +22,31 @@ static double NowMs()
 	return std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
 }
 
-static void FillTestFrame(std::vector<BYTE>& bgra, int w, int h, bool withAlphaVariation)
+enum class Pattern {
+	Mixed,
+	// No AC coefficients at all: every Y (and alpha) slice plane is one zero run of 16 * width.
+	Flat,
+	// Flat, except the last 64 pixels of each slice's lower block row: a long zero run that ends
+	// in a nonzero coefficient instead of at the end of the plane.
+	FlatRightEdge,
+};
+
+static void FillTestFrame(std::vector<BYTE>& bgra, int w, int h, bool withAlphaVariation,
+                          Pattern pattern = Pattern::Mixed)
 {
 	bgra.resize(static_cast<size_t>(w) * h * 4u);
+	if (pattern != Pattern::Mixed)
+	{
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+			{
+				BYTE* px = bgra.data() + (static_cast<size_t>(y) * w + x) * 4u;
+				const bool textured = pattern == Pattern::FlatRightEdge && (y & 15) >= 8 && x >= w - 64;
+				px[0] = px[1] = px[2] = static_cast<BYTE>((textured && ((x ^ y) & 1)) ? 255 : 0);
+				px[3] = withAlphaVariation ? 128 : 255;
+			}
+		return;
+	}
 	uint32_t s = 0x12345678u;
 	for (int y = 0; y < h; y++)
 	{
@@ -73,13 +95,14 @@ struct CaseSpec {
 	bool hasAlpha;
 	int quality;
 	bool scalar = false; // force the non-AVX2 entropy path (ARM64/Android, x86 without AVX2/BMI2)
+	Pattern pattern = Pattern::Mixed;
 };
 
 static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
 {
 	const size_t imgBytes = static_cast<size_t>(tc.w) * tc.h * 4u;
 	std::vector<BYTE> src(imgBytes);
-	FillTestFrame(src, tc.w, tc.h, tc.hasAlpha);
+	FillTestFrame(src, tc.w, tc.h, tc.hasAlpha, tc.pattern);
 
 	VMX_SIZE sz{ tc.w, tc.h };
 	VMX_INSTANCE* cpuEnc = VMX_Create(sz, tc.profile, tc.cs);
@@ -124,8 +147,14 @@ static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
 
 	// 3. GPU Hybrid Encode
 	bool nonOpaque = false;
+	VMX_VulkanTiming et{};
 	int gpuLen = VMX_VulkanEncodeFromDeviceBuffer(vk, gpuEnc, devIn, static_cast<uint32_t>(tc.w),
-	                                              tc.hasAlpha, gpuStream.data(), maxStream, &nonOpaque);
+	                                              tc.hasAlpha, gpuStream.data(), maxStream, &nonOpaque, &et);
+	if (et.gpuEntropy != VMX_VulkanGetGpuEntropy(vk))
+	{
+		printf("FAIL %s: entropy ran on the %s\n", tc.name, et.gpuEntropy ? "GPU" : "CPU");
+		return false;
+	}
 	if (gpuLen != cpuLen || memcmp(cpuStream.data(), gpuStream.data(), static_cast<size_t>(cpuLen)) != 0)
 	{
 		size_t firstDiff = 0;
@@ -415,11 +444,17 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 	vkUnmapMemory(dev, hostMem);
 	VMX_VulkanCopyBufferSync(vk, hostBuf, devBuf, allocBytes);
 
+	VMX_VulkanTiming et{};
 	int gpuLen = tc.nv21
-		? VMX_VulkanEncodeNV21FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream)
-		: VMX_VulkanEncodeNV12FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream);
+		? VMX_VulkanEncodeNV21FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream, &et)
+		: VMX_VulkanEncodeNV12FromDeviceBuffer(vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream, &et);
 
 	bool ok = true;
+	if (et.gpuEntropy != VMX_VulkanGetGpuEntropy(vk))
+	{
+		printf("FAIL [%s]: entropy ran on the %s\n", tc.name, et.gpuEntropy ? "GPU" : "CPU");
+		ok = false;
+	}
 	if (gpuLen != cpuLen || gpuLen <= 0 || memcmp(cpuStream.data(), gpuStream.data(), cpuLen) != 0)
 	{
 		int firstDiff = -1;
@@ -468,13 +503,22 @@ int main(int argc, char** argv)
 			{ "720p_BGRA_601_OMT_HQ_Q50_scalar", 1280, 720, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT601, true, 50, true },
 			// SD: UV width 360 is not a multiple of 16, so VMX_Create picks the scalar path by itself.
 			{ "576p_BGRA_601_SQ_Q85",   720,  576, VMX_PROFILE_SQ,     VMX_COLORSPACE_BT601, true,  85 },
+			// From width 4096 a zero run can reach 65536, whose code is longer than 32 bits.
+			{ "4096_BGRA_zero_run_to_end",  4096, 128, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, true,  85, false, Pattern::Flat },
+			{ "7680_BGRX_zero_run_to_coef", 7680, 128, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, false, 85, false, Pattern::FlatRightEdge },
 		};
-		for (const auto& tc : cases)
+		// Every case runs with the encode entropy on the GPU (the default) and on the CPU.
+		for (int gpuEntropy = 1; gpuEntropy >= 0; gpuEntropy--)
 		{
-			if (!VerifyCase(vk, tc))
+			VMX_VulkanSetGpuEntropy(vk, gpuEntropy != 0);
+			printf("-- encode entropy on the %s --\n", gpuEntropy ? "GPU" : "CPU");
+			for (const auto& tc : cases)
 			{
-				VMX_VulkanDestroy(vk);
-				return 1;
+				if (!VerifyCase(vk, tc))
+				{
+					VMX_VulkanDestroy(vk);
+					return 1;
+				}
 			}
 		}
 		const Nv12CaseSpec nv12Cases[] = {
@@ -485,14 +529,20 @@ int main(int argc, char** argv)
 			{ "1080p_NV21_OMT_SQ_Q85",        1920, 1080, VMX_PROFILE_OMT_SQ, 85, 0,  0,  0, false, true },
 			{ "1080p_NV21_padded_scalar",     1920, 1080, VMX_PROFILE_SQ,     75, 6, 10,  3, true,  true },
 		};
-		for (const auto& tc : nv12Cases)
+		for (int gpuEntropy = 1; gpuEntropy >= 0; gpuEntropy--)
 		{
-			if (!VerifyNV12Case(vk, tc))
+			VMX_VulkanSetGpuEntropy(vk, gpuEntropy != 0);
+			printf("-- NV12/NV21 encode entropy on the %s --\n", gpuEntropy ? "GPU" : "CPU");
+			for (const auto& tc : nv12Cases)
 			{
-				VMX_VulkanDestroy(vk);
-				return 1;
+				if (!VerifyNV12Case(vk, tc))
+				{
+					VMX_VulkanDestroy(vk);
+					return 1;
+				}
 			}
 		}
+		VMX_VulkanSetGpuEntropy(vk, true);
 		printf("ALL VULKAN HYBRID BIT-EXACT TESTS PASSED!\n");
 	}
 

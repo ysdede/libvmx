@@ -4,7 +4,7 @@
 
 ## Shader Portability & Resource Footprint
 
-All three canonical shaders (`vulkan/shaders/*.comp`) use pure `#version 450` GLSL with **zero** optional extensions (no `int16`, `int64`, `8bit_storage`, or `subgroup` ops):
+The three pixel shaders (`vulkan/shaders/vmx_{encode,decode}_*.comp`) use pure `#version 450` GLSL with **zero** optional extensions (no `int16`, `int64`, `8bit_storage`, or `subgroup` ops):
 
 | Shader | Workgroup | Shared Memory | Storage Buffers | UBOs | Use Case |
 | --- | --- | ---: | ---: | ---: | --- |
@@ -13,6 +13,8 @@ All three canonical shaders (`vulkan/shaders/*.comp`) use pure `#version 450` GL
 | `vmx_encode_nv12.comp` | `8×8` (64) | ~2.0 KB | 4 | 1 | **Camera NV12 / NV21 (YUV 4:2:0) direct encode** |
 
 All three fit within **OpenGL ES 3.1 minimum guaranteed limits** (`MAX_COMPUTE_WORK_GROUP_INVOCATIONS >= 128`, `MAX_COMPUTE_SHADER_STORAGE_BLOCKS >= 4`, `MAX_COMPUTE_SHARED_MEMORY_SIZE >= 16 KB`).
+
+The optional GPU entropy shader (`vmx_entropy_encode.comp`) does not: it needs 256 invocations per workgroup and 5 storage buffers. The Vulkan helper checks for both and otherwise uses CPU entropy; a host that dispatches the shader itself must do the same.
 
 ### Pre-generated GLSL ES 3.1 Shaders (`vulkan/shaders/gles31/`)
 For Android devices without reliable Vulkan compute drivers, ready-to-use `#version 310 es` compute shaders are generated directly from the canonical Vulkan SPIR-V binaries (single source of truth) and validated with `glslangValidator`:
