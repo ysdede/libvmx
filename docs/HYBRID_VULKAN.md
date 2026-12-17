@@ -133,7 +133,10 @@ BGRA and BGRX, and both data placements:
   full-frame upload (encode) or readback (decode).
 
 It prints wall time and process CPU time per frame (median), the GPU wait vs CPU entropy split,
-the Vulkan submit+fence round trip, and checks that every case is bit-exact.
+the Vulkan submit+fence round trip, the GPU execution time of each compute pass from timestamp queries
+(`VMX_VulkanTiming::gpuShaderMs` / `gpuEntropyShaderMs`), and checks that every case is bit-exact. The
+timestamp table is the one to read when other work shares the GPU: the wall time and GPU wait include
+waiting for that work, the pass times do not.
 
 ```powershell
 cmake -S tests -B build-vk -G "Visual Studio 17 2022" -A x64 -DVMX_BUILD_VULKAN=ON
