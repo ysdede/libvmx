@@ -8,8 +8,9 @@ It has since been expanded with alpha channel support and incorporated into the 
 * Low latency intra-frame only
 * 4:2:2:4 with alpha channel support
 * 10 bit support
-* Highly optimized AVX2 code capable of encoding 2160p60 on a single Intel i7 core
-* Cross platform. (Windows, Mac, Linux) with ARM NEON support provided via sse2neon
+* Highly optimized AVX2 / AVX-512 SIMD paths for software encoding and decoding
+* Optional bit-exact **Hybrid Vulkan Compute + CPU** backend (`src/vmxcodec_hybrid.h` + `vulkan/`) for GPU-resident workflows on Windows, Linux, and Android, plus GPU-agnostic compact-block C API for Metal/DX12/WebGPU integrations
+* Cross platform (Windows, macOS, Linux, Android/ARM64) with ARM NEON support provided via sse2neon
 
 ## License
 VMX is distributed under a permissive MIT license. Further details can be found in the LICENSE file
@@ -25,7 +26,8 @@ Recommended: 64bit CPU with AVX2 support (Intel Haswell (2013) and newer)
 
 ## Documentation
 
-Documentation can be found at: https://www.openmediatransport.org/docs/
+* Protocol & codec docs: https://www.openmediatransport.org/docs/
+* Hybrid Vulkan Compute + CPU usage guide & benchmarks: [docs/HYBRID_VULKAN.md](docs/HYBRID_VULKAN.md)
 
 ## Getting Started
 
@@ -42,7 +44,27 @@ Use IntPtr for the instance type. No structs need to be defined.
 
 ## Compiling
 
-### Windows
+### CMake (Windows / Linux / Vulkan Hybrid)
+
+CPU-only build and test suite (no Vulkan SDK required):
+```bash
+cmake -S tests -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+With optional Vulkan Compute hybrid backend:
+```bash
+cmake -S tests -B build-vk -DCMAKE_BUILD_TYPE=Release -DVMX_BUILD_VULKAN=ON
+cmake --build build-vk --config Release --parallel
+ctest --test-dir build-vk -C Release --output-on-failure
+```
+
+See [docs/HYBRID_VULKAN.md](docs/HYBRID_VULKAN.md) for the compact-block C API,
+shader integration (Windows, Linux, Android, Metal/DX12), and RTX A6000 / RTX 5090
+4K bit-exact benchmark results.
+
+### Windows (Visual Studio Solution)
 
 1. Install Visual Studio 2022 and Intel C++ Compiler 2024 or higher
 2. Open libvmx.sln
