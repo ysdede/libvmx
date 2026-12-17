@@ -5740,6 +5740,14 @@ static VMX_FORCEINLINE uint32_t VMX_AcToMagSignPlusOne(int16_t raw)
 	return (uint32_t)(uint16_t)((int16_t)(doubled ^ (r >> 15)) + 1);
 }
 
+// Portable 64-bit popcount (the AVX2 build flags don't enable the POPCNT instruction).
+static VMX_FORCEINLINE uint32_t VMX_Popcount64(uint64_t m)
+{
+	m = m - ((m >> 1) & 0x5555555555555555ull);
+	m = (m & 0x3333333333333333ull) + ((m >> 2) & 0x3333333333333333ull);
+	return (uint32_t)((((m + (m >> 4)) & 0x0F0F0F0F0F0F0F0Full) * 0x0101010101010101ull) >> 56);
+}
+
 void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_HYBRID_PLANE* hp, int sliceIdx)
 {
 	(void)instance;
@@ -5747,6 +5755,11 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 	const int blocks = (int)hp->blockCols * 2;
 	const VMX_HYBRID_BLOCK_HDR* inBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
 	const uint32_t* acWords = hp->acWords;
+	// A block's packed values start at most 32 words before the end of the buffer
+	// only when the caller packed them tighter than VMX_GetHybridLayout's worst case,
+	// so whole 16-lane loads are safe whenever offset + 32 words stays inside it.
+	const uint32_t acWordLimit = hp->totalAcWords;
+	alignas(32) uint16_t magSign[64];
 
 	VMX_SLICE_DATA dataDC = s->DC;
 	VMX_SLICE_DATA dataAC = s->AC;
@@ -5806,13 +5819,44 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 			numZeros += 64u;
 			continue;
 		}
+		// The GPU places each block's values in the order its workgroups finish, so the
+		// hardware prefetcher can't follow them: fetch a block two ahead by hand.
+		if (b + 2 < blocks)
+		{
+			const VMX_HYBRID_BLOCK_HDR& nh = inBlocks[b + 2];
+			if (nh.maskHi | (nh.maskLo & ~1u))
+			{
+				const char* nx = reinterpret_cast<const char*>(acWords + nh.acWordOffset);
+				_mm_prefetch(nx, _MM_HINT_T0);
+				if (nh.maskHi) _mm_prefetch(nx + 64, _MM_HINT_T0);
+			}
+		}
 		const int16_t* ac16 = reinterpret_cast<const int16_t*>(acWords + hdr.acWordOffset);
+		// Convert the block's packed values to magnitude/sign + 1 with AVX2 up front,
+		// as the full CPU encoder does, instead of one scalar conversion per symbol.
+		{
+			const uint32_t n = VMX_Popcount64(m);
+			if (VMX_ENC_LIKELY((uint64_t)hdr.acWordOffset + 32u <= (uint64_t)acWordLimit))
+			{
+				for (uint32_t k = 0; k < n; k += 16)
+				{
+					__m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(ac16 + k));
+					Get2MagSignPlusOneV256(x);
+					_mm256_store_si256(reinterpret_cast<__m256i*>(magSign + k), x);
+				}
+			}
+			else
+			{
+				uint32_t k = 0;
+				for (uint64_t t = m; t; t = _blsr_u64(t)) { magSign[k] = (uint16_t)VMX_AcToMagSignPlusOne(ac16[k]); k++; }
+			}
+		}
 		uint32_t acIdx = 0;
 
 		uint32_t p = (uint32_t)_tzcnt_u64(m);
 		m = _blsr_u64(m);
 		uint32_t run = numZeros + p;
-		uint32_t v = VMX_AcToMagSignPlusOne(ac16[acIdx++]);
+		uint32_t v = (uint32_t)magSign[acIdx++];
 		uint32_t last = p;
 		uint64_t c1;
 		uint32_t l1;
@@ -5847,7 +5891,7 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 			if (m)
 			{
 				uint32_t p2 = (uint32_t)_tzcnt_u64(m);
-				uint32_t v2 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+				uint32_t v2 = (uint32_t)magSign[acIdx];
 				uint64_t c2; uint32_t l2;
 				VMX_H_ENC_SYM(p2 - last - 1u, v2, c2, l2);
 				if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
@@ -5860,7 +5904,7 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 					if (m && l1 <= 38u)
 					{
 						uint32_t p3 = (uint32_t)_tzcnt_u64(m);
-						uint32_t v3 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+						uint32_t v3 = (uint32_t)magSign[acIdx];
 						uint64_t c3; uint32_t l3;
 						VMX_H_ENC_SYM(p3 - last - 1u, v3, c3, l3);
 						if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
@@ -5880,13 +5924,13 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 		{
 			p = (uint32_t)_tzcnt_u64(m);
 			m = _blsr_u64(m);
-			uint32_t v1 = VMX_AcToMagSignPlusOne(ac16[acIdx++]);
+			uint32_t v1 = (uint32_t)magSign[acIdx++];
 			VMX_H_ENC_SYM(p - last - 1u, v1, c1, l1);
 			last = p;
 			if (m)
 			{
 				uint32_t p2 = (uint32_t)_tzcnt_u64(m);
-				uint32_t v2 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+				uint32_t v2 = (uint32_t)magSign[acIdx];
 				uint64_t c2; uint32_t l2;
 				VMX_H_ENC_SYM(p2 - last - 1u, v2, c2, l2);
 				if (VMX_ENC_LIKELY(l1 + l2 <= 57u))
@@ -5899,7 +5943,7 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 					if (m && l1 <= 38u)
 					{
 						uint32_t p3 = (uint32_t)_tzcnt_u64(m);
-						uint32_t v3 = VMX_AcToMagSignPlusOne(ac16[acIdx]);
+						uint32_t v3 = (uint32_t)magSign[acIdx];
 						uint64_t c3; uint32_t l3;
 						VMX_H_ENC_SYM(p3 - last - 1u, v3, c3, l3);
 						if (VMX_ENC_LIKELY(l1 + l3 <= 57u))
@@ -5933,7 +5977,56 @@ void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SL
 	s->AC = dataAC;
 }
 
-static VMX_FORCEINLINE void VMX_CompactOneBlock256(short dc, short* blk, BYTE& flag, VMX_HYBRID_BLOCK_HDR& outHdr, uint32_t* acWords, uint32_t& acWordCursor)
+// Byte shuffles that pack the nonzero lanes of 8 int16 coefficients to the front,
+// indexed by the 8-bit nonzero mask, plus how many lanes each mask keeps.
+struct VMX_CompactPackLut
+{
+	alignas(16) uint8_t shuf[256][16];
+	uint8_t count[256];
+	VMX_CompactPackLut()
+	{
+		for (int m = 0; m < 256; m++)
+		{
+			int n = 0;
+			for (int lane = 0; lane < 8; lane++)
+			{
+				if (m & (1 << lane))
+				{
+					shuf[m][n * 2] = static_cast<uint8_t>(lane * 2);
+					shuf[m][n * 2 + 1] = static_cast<uint8_t>(lane * 2 + 1);
+					n++;
+				}
+			}
+			for (int k = n * 2; k < 16; k++) shuf[m][k] = 0x80;
+			count[m] = static_cast<uint8_t>(n);
+		}
+	}
+};
+static const VMX_CompactPackLut g_compactPackLut;
+
+// Kept out of line so the inlined per-block code stays small for sparse content
+// (inlining it measured about 10% slower on mostly flat graphics).
+#if defined(_MSC_VER)
+#define VMX_PACK_NOINLINE __declspec(noinline)
+#else
+#define VMX_PACK_NOINLINE __attribute__((noinline))
+#endif
+static VMX_PACK_NOINLINE uint32_t VMX_CompactPackDense(const short* blk, uint64_t m, int16_t* dst16)
+{
+	uint32_t cnt = 0;
+	const uint32_t groups = (64u - (uint32_t)_lzcnt_u64(m) + 7u) >> 3;
+	for (uint32_t g = 0; g < groups; g++)
+	{
+		const uint32_t byte = (uint32_t)(m >> (g * 8u)) & 0xFFu;
+		__m128i x = _mm_load_si128(reinterpret_cast<const __m128i*>(blk + g * 8u));
+		x = _mm_shuffle_epi8(x, _mm_load_si128(reinterpret_cast<const __m128i*>(g_compactPackLut.shuf[byte])));
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(dst16 + cnt), x);
+		cnt += g_compactPackLut.count[byte];
+	}
+	return cnt;
+}
+
+static VMX_FORCEINLINE void VMX_CompactOneBlock256(short dc, short* blk, BYTE& flag, VMX_HYBRID_BLOCK_HDR& outHdr, uint32_t* acWords, uint32_t& acWordCursor, uint32_t acWordEnd)
 {
 	outHdr.dc = (int32_t)dc;
 	if (!flag)
@@ -5963,11 +6056,24 @@ static VMX_FORCEINLINE void VMX_CompactOneBlock256(short dc, short* blk, BYTE& f
 		outHdr.acWordOffset = startWord;
 		int16_t* dst16 = reinterpret_cast<int16_t*>(acWords + startWord);
 		uint32_t cnt = 0;
-		while (m)
+		// Pack 8 lanes at a time with a byte shuffle. Each 16-byte store can run up to
+		// 8 values past the block's own count; that is room the slice's later blocks
+		// overwrite, so only take this path while 72 values (36 words) stay inside
+		// the slice's own region, which no other thread writes.
+		// Sparse blocks are cheaper with the scalar loop; blocks with any value in the
+		// upper half (positions 32 to 63) are nearly always dense, and that test is free.
+		if (maskHi != 0 && startWord + 36u <= acWordEnd)
 		{
-			uint32_t p = (uint32_t)_tzcnt_u64(m);
-			m = _blsr_u64(m);
-			dst16[cnt++] = blk[p];
+			cnt = VMX_CompactPackDense(blk, m, dst16);
+		}
+		else
+		{
+			while (m)
+			{
+				uint32_t p = (uint32_t)_tzcnt_u64(m);
+				m = _blsr_u64(m);
+				dst16[cnt++] = blk[p];
+			}
 		}
 		if (cnt & 1u) dst16[cnt++] = 0;
 		acWordCursor = startWord + (cnt >> 1);
@@ -5986,6 +6092,7 @@ static void VMX_DecodeCompactPlaneTail256(VMX_INSTANCE* instance, VMX_SLICE_SET*
 	VMX_HYBRID_BLOCK_HDR* outBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
 	uint32_t* acWords = hp->acWords;
 	uint32_t acWordCursor = static_cast<uint32_t>(sliceIdx) * hp->sliceAcWordStride;
+	const uint32_t acWordEnd = acWordCursor + hp->sliceAcWordStride;
 
 	int dcPred = 0;
 	const int dcScale = 1 << instance->DCShift;
@@ -5998,15 +6105,15 @@ static void VMX_DecodeCompactPlaneTail256(VMX_INSTANCE* instance, VMX_SLICE_SET*
 	{
 		short dcA, dcB;
 		VMX_DecodeDcPairLeft(dcPtr, dcBuf, dcLeft, dcScale, dcPred, dcA, dcB);
-		VMX_CompactOneBlock256(dcA, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor);
-		VMX_CompactOneBlock256(dcB, coef + (b + 1) * 64, flags[b + 1], outBlocks[b + 1], acWords, acWordCursor);
+		VMX_CompactOneBlock256(dcA, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor, acWordEnd);
+		VMX_CompactOneBlock256(dcB, coef + (b + 1) * 64, flags[b + 1], outBlocks[b + 1], acWords, acWordCursor, acWordEnd);
 	}
 	for (; b < blocks; b++)
 	{
 		short dc = VMX_DecodeDcOneLeft(dcPtr, dcBuf, dcLeft, dcScale);
 		dc = static_cast<short>(dc + dcPred);
 		dcPred = dc;
-		VMX_CompactOneBlock256(dc, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor);
+		VMX_CompactOneBlock256(dc, coef + b * 64, flags[b], outBlocks[b], acWords, acWordCursor, acWordEnd);
 	}
 
 	s->AC = dataAC;

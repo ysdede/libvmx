@@ -50,6 +50,7 @@ if(VMX_IS_X86)
     endif()
 endif()
 vmx_add_test(vmx_api api_test.cpp)
+vmx_add_test(vmx_hybrid_compact hybrid_compact_test.cpp)
 vmx_add_test(vmx_golden golden.cpp)
 vmx_add_test(vmx_fuzz_load fuzz_load.cpp)
 
