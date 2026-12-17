@@ -3579,7 +3579,12 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	BYTE* pY = pDstY;
 	BYTE* pU = pDstU;
 	BYTE* pV = pDstV;
-	BYTE* pA = pDstA;
+	// BGRX encode passes pDstA == nullptr (no alpha plane). The block converter always stores
+	// 16 alpha bytes, so send them to a scratch block instead of dereferencing null.
+	alignas(16) BYTE dummyA[16];
+	const bool hasA = (pDstA != nullptr);
+	const int aStep = hasA ? 16 : 0;
+	BYTE* pA = hasA ? pDstA : dummyA;
 	for (int y = 0; y < height; y++)
 	{
 		for (int x = 0; x < width; x += 16)
@@ -3589,7 +3594,7 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 			pY += 16;
 			pU += 8;
 			pV += 8;
-			pA += 16;
+			pA += aStep;
 		}
 		aSrc += alignedStride;
 		mInput = (__m128i*)aSrc;
@@ -3597,12 +3602,12 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 		pDstY += iStrideY;
 		pDstU += iStrideU;
 		pDstV += iStrideV;
-		pDstA += iStrideA;
+		if (hasA) pDstA += iStrideA;
 
 		pY = pDstY;
 		pU = pDstU;
 		pV = pDstV;
-		pA = pDstA;
+		pA = hasA ? pDstA : dummyA;
 	}
 	VMX_FreeAlignedStrideBuffer(alignedSrc, alignedStride, pSrc);
 }
