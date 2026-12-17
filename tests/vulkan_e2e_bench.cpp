@@ -24,8 +24,13 @@
  * Timings from a software Vulkan device (llvmpipe/lavapipe, SwiftShader) are not
  * GPU speed; the tool prints a warning in that case.
  *
+ * The hybrid encode codes the entropy on the GPU by default (VMX_VulkanSetGpuEntropy);
+ * --cpu-entropy measures the hybrid encode with the CPU entropy path instead. With GPU
+ * entropy, the encode "Entropy" column is the CPU writing the frame from the GPU's streams.
+ *
  * Usage: vmx_vulkan_e2e_bench [--res 1080|4k|all] [--threads N] [--iters N]
  *                             [--content graphics,camera,mixed,noise] [--device N]
+ *                             [--cpu-entropy]
  */
 #include "vmxcodec.h"
 #include "vmxcodec_hybrid.h"
@@ -433,6 +438,7 @@ int main(int argc, char** argv)
 {
 	std::string res = "all", contents = "graphics,camera,mixed,noise";
 	int threads = 8, iters = 0, device = -1;
+	bool cpuEntropy = false;
 	for (int i = 1; i < argc; i++)
 	{
 		std::string a = argv[i];
@@ -442,7 +448,8 @@ int main(int argc, char** argv)
 		else if (a == "--iters") iters = atoi(next().c_str());
 		else if (a == "--content") contents = next();
 		else if (a == "--device") device = atoi(next().c_str());
-		else { printf("usage: %s [--res 1080|4k|all] [--threads N] [--iters N] [--content list] [--device N]\n", argv[0]); return 2; }
+		else if (a == "--cpu-entropy") cpuEntropy = true;
+		else { printf("usage: %s [--res 1080|4k|all] [--threads N] [--iters N] [--content list] [--device N] [--cpu-entropy]\n", argv[0]); return 2; }
 	}
 
 	VMX_VulkanContext* vk = VMX_VulkanCreateStandalone(device);
@@ -453,7 +460,9 @@ int main(int argc, char** argv)
 	if (software)
 		printf("WARNING: software Vulkan device. GPU and transfer timings below are NOT GPU speed;\n"
 		       "         only the CPU-side columns (entropy, CPU-only path) mean anything here.\n");
+	VMX_VulkanSetGpuEntropy(vk, !cpuEntropy);
 	printf("CPU threads per instance: %d, profile OMT_SQ, quality 85 (adaptive bitrate reset each frame)\n", threads);
+	printf("Hybrid encode entropy: %s\n", cpuEntropy ? "CPU (--cpu-entropy)" : "GPU (default)");
 	printf("Vulkan submit+fence round trip (4-byte copy): %.3f ms\n", SyncRoundTripMs(vk, 50));
 
 	struct Res { const char* name; int w, h; };

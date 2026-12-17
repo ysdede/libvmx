@@ -1593,6 +1593,78 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 	return len;
 }
 
+VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int interlaced,
+                                     const BYTE* dcStreams, size_t dcSliceStride,
+                                     const BYTE* acStreams, size_t acSliceStride,
+                                     const uint32_t* lengths, BYTE* dst, int maxLen)
+{
+	if (!instance || !dcStreams || !acStreams || !lengths || !dst || maxLen <= 0) return 0;
+	if (planeCount != 3 && planeCount != 4) return 0;
+	const int slicecount = instance->SliceCount;
+	for (int i = 0; i < slicecount; i++)
+	{
+		if (lengths[2 * i] > (uint32_t)instance->Slices[i]->DC.MaxStreamLength) return 0;
+		if (lengths[2 * i + 1] > (uint32_t)instance->Slices[i]->AC.MaxStreamLength) return 0;
+	}
+
+	//Same instance state as VMX_EncodeFromCompactBlocks leaves before VMX_SaveTo.
+	VMX_ResetStream(instance);
+	VMX_ConfigureInterlaced(instance, interlaced);
+	instance->ImageFormat = (planeCount == 4) ? VMX_IMAGE_BGRA : VMX_IMAGE_BGRX;
+
+	BYTE* b = dst;
+	BYTE* maxB = dst + maxLen;
+	CHECKBUFF_SAVE(5);
+	if (instance->DCShift > 0)
+	{
+		b[0] = VMX_CODEC_FORMAT_EXTENDED;
+		b[1] = instance->DCShift;
+		b[2] = (instance->Format == VMX_FORMAT_INTERLACED) ? VMX_CODEC_FORMAT_INTERLACED : VMX_CODEC_FORMAT_PROGRESSIVE;
+		b[3] = instance->Quality;
+		b[4] = slicecount;
+		b += 5;
+	}
+	else
+	{
+		b[0] = (instance->Format == VMX_FORMAT_INTERLACED) ? VMX_CODEC_FORMAT_INTERLACED : VMX_CODEC_FORMAT_PROGRESSIVE;
+		b[1] = instance->Quality;
+		b[2] = slicecount;
+		b += 3;
+	}
+
+	//Lay out every slice and write its length, then copy the bytes. The DC streams are also copied into the
+	//instance's own slice streams (they are small), so VMX_GetEncodedPreviewLength still describes this frame.
+	std::vector<VMX_COPY_JOB> jobs;
+	jobs.reserve((size_t)slicecount * 3);
+	size_t totalBytes = 0;
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (int i = 0; i < slicecount; i++)
+		{
+			const uint32_t len = lengths[2 * i + pass];
+			const BYTE* src = pass ? acStreams + (size_t)i * acSliceStride : dcStreams + (size_t)i * dcSliceStride;
+			CHECKBUFF_SAVE((size_t)len + 4);
+			memcpy(b, &len, sizeof(uint32_t));
+			b += 4;
+			jobs.push_back({ b, src, len });
+			totalBytes += len;
+			if (!pass)
+			{
+				VMX_SLICE_DATA& d = instance->Slices[i]->DC;
+				jobs.push_back({ d.Stream, src, len });
+				d.StreamPos = d.Stream + len;
+				totalBytes += len;
+			}
+			b += len;
+		}
+	}
+	VMX_CopyJobs(instance, jobs.data(), (int)jobs.size(), totalBytes);
+
+	int len = (int)(b - dst);
+	VMX_AdjustBitrate(instance, len);
+	return len;
+}
+
 inline void VMX_EncodePlane(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_EncodePlaneInternal(instance, pPlane, s);

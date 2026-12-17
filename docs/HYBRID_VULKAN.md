@@ -1,4 +1,4 @@
-# Hybrid Vulkan Compute + CPU Entropy Guide
+# Hybrid Vulkan Compute + Entropy Guide
 
 `libvmx` provides an optional, **100% VMX1 bit-exact** hybrid architecture that splits intra-frame video coding between GPU compute and CPU entropy:
 
@@ -8,6 +8,7 @@
   - Quantization / inverse quantization and zigzag compaction
   - Optional GPU alpha-presence scan (`nonOpaqueFlag`)
 - **CPU (AVX2/BMI2, AVX-512, or portable scalar/NEON)** handles sequential Exp-Golomb AC entropy coding and slice framing (`VMX_EncodeFromCompactBlocks` / `VMX_DecodeToCompactBlocks`).
+- **GPU entropy (encode, Vulkan wrapper, on by default):** `vulkan/shaders/vmx_entropy_encode.comp` writes the Exp-Golomb DC/AC slice streams on the GPU as well, and the CPU only frames them (`VMX_SaveFromSliceStreams`). Output is byte-identical to the CPU entropy path. Decode entropy stays on the CPU.
 
 Existing CPU-only callers (`VMX_Create`, `VMX_EncodeBGRA`, `VMX_DecodeBGRA`, `VMX_SaveTo`, `VMX_LoadFrom`, etc.) are completely unaffected, and Vulkan is strictly opt-in (`-DVMX_BUILD_VULKAN=ON`).
 
@@ -23,6 +24,13 @@ Existing CPU-only callers (`VMX_Create`, `VMX_EncodeBGRA`, `VMX_DecodeBGRA`, `VM
    - Optional `nonOpaqueFlag` in `AtomicCur.Cursors[4 * SliceCount]` (eliminates full-frame CPU alpha scanning).
 3. Read back only the block headers and the actually used AC words per slice (~4–8 MiB at 4K instead of 31.6 MiB raw BGRA).
 4. Call `VMX_EncodeFromCompactBlocks(instance, planes, planeCount, interlaced)` followed by `VMX_SaveTo(instance, dst, maxLen)`.
+
+#### GPU entropy variant (default in `vulkan/vmx_vulkan.cpp`)
+2b. Keep the block headers and AC words in VRAM and run `vulkan/shaders/vmx_entropy_encode.comp` right after the encode pass in the same submit: one 256-thread workgroup per slice writes that slice's DC and AC Exp-Golomb streams, plus a per-slice byte length table and an overflow flag.
+3b. Read back only the used stream words (the size of the final frame) and the length table.
+4b. Call `VMX_SaveFromSliceStreams(instance, planeCount, interlaced, dcStreams, dcStride, acStreams, acStride, lengths, dst, maxLen)`. It writes the same header and slice framing as `VMX_SaveTo`, runs the same adaptive bitrate update, and returns 0 if a length is over the slice capacity.
+
+If the shader reports an overflow, the wrapper re-encodes the frame on the CPU entropy path, so the result is always a valid frame. `VMX_VulkanSetGpuEntropy(ctx, false)` turns the GPU entropy pass off; `VMX_VulkanTiming::gpuEntropy` says which path encoded a frame.
 
 > **Adaptive bitrate note:** `VMX_SaveTo` updates `instance->Quality` after each frame to track the profile's target bitrate. Always synchronize `VMX_GetQuality` / `VMX_SetQuality` (and re-fetch `VMX_GetHybridQuantParams` when `qp.quality` changes) so the GPU quantization matrix matches the quality written into the VMX1 frame header.
 
@@ -134,7 +142,7 @@ cmake --build build-vk --config Release --target vmx_vulkan_e2e_bench
 ```
 
 Options: `--res 1080|4k|all`, `--threads N` (default 8), `--iters N`, `--content graphics,camera,mixed,noise`,
-`--device N`. On a software Vulkan device (llvmpipe/lavapipe, SwiftShader) it warns that GPU and transfer
+`--device N`, `--cpu-entropy` (encode with the CPU entropy path instead of the default GPU entropy pass). On a software Vulkan device (llvmpipe/lavapipe, SwiftShader) it warns that GPU and transfer
 timings are not GPU speed; only the CPU-side columns are meaningful there.
 
 Results from Dec 17, 2026 (8 threads, OMT_SQ Q85, Unreal Editor and another application running on the same GPU at about
@@ -167,3 +175,24 @@ data the shader writes to (encode) or reads from (decode) system memory: at 4K a
 25–40 MB for noise. The hybrid wall time is the GPU wait plus the entropy step, since the two run one after the
 other within a frame.
 
+
+#### GPU entropy on the encode side
+
+Measured Dec 17, 2026 on the RTX A6000 + TR PRO 3945WX with Unreal Editor and another application running (GPU 38–51% busy),
+with the standalone prototype of the entropy shader (#35). "CPU entropy" is the hybrid path above; "GPU entropy" runs
+the entropy shader after the encode pass. All output was byte-identical. Hybrid encode wall time, ms per frame:
+
+| Case | CPU entropy | GPU entropy |
+| --- | ---: | ---: |
+| 4K noise BGRX | 12.30 | 3.60 |
+| 4K noise BGRA | 16.47 | 5.49 |
+| 4K graphics BGRX | 2.10 | 1.15 |
+| 4K graphics BGRA | 2.27 | 1.92 |
+| 1080p noise BGRX | 3.41 | 1.10 |
+| 1080p noise BGRA | 4.89 | 1.72 |
+| 1080p graphics BGRX | 0.59 | 0.46 |
+| 1080p graphics BGRA | 0.79 | 0.58 |
+
+In those prototype runs, about 1.6–2.7 ms of the 4K noise time was a second CPU copy of the streams that the library
+path no longer makes (`VMX_SaveFromSliceStreams` copies each stream once, straight into the frame). The entropy
+dispatch itself took 0.9–1.1 ms at 4K noise; its per-plane prefix scans still run on one thread per workgroup.

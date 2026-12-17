@@ -109,6 +109,21 @@ VMX_API VMX_ERR VMX_GetHybridLayout(VMX_INSTANCE* instance, int planeCount, VMX_
 VMX_API VMX_ERR VMX_EncodeFromCompactBlocks(VMX_INSTANCE* instance, const VMX_HYBRID_PLANE* planes, int planeCount, int interlaced);
 
 /**
+* Write a frame whose slice streams were entropy-coded elsewhere (for example on a GPU), in the
+* same layout as VMX_SaveTo after VMX_EncodeFromCompactBlocks, and adjust the bitrate as VMX_SaveTo
+* does. Slice i's DC stream starts at dcStreams + i * dcSliceStride and is lengths[2*i] bytes; its
+* AC stream starts at acStreams + i * acSliceStride and is lengths[2*i+1] bytes.
+* The DC streams are also copied into the instance's slice streams, so VMX_GetEncodedPreviewLength
+* describes this frame; the instance's AC streams are left empty, so a later VMX_SaveTo would not
+* reproduce it. Returns the bytes written, or 0 on error (a stream longer than the instance's
+* capacity, or maxLen too small).
+*/
+VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int interlaced,
+                                     const BYTE* dcStreams, size_t dcSliceStride,
+                                     const BYTE* acStreams, size_t acSliceStride,
+                                     const uint32_t* lengths, BYTE* dst, int maxLen);
+
+/**
 * Entropy-decode loaded instance slice streams (after VMX_LoadFrom) into caller-supplied compact
 * block buffers, skipping IDCT and pixel format conversion.
 * planeCount must be 3 (Y, U, V) or 4 (Y, U, V, A).
