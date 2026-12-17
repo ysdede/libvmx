@@ -9,7 +9,7 @@ It has since been expanded with alpha channel support and incorporated into the 
 * 4:2:2:4 with alpha channel support
 * 10 bit support
 * Highly optimized AVX2 / AVX-512 SIMD paths for software encoding and decoding
-* Optional bit-exact **Hybrid Vulkan Compute + CPU** backend (`src/vmxcodec_hybrid.h` + `vulkan/`) for GPU-resident workflows on Windows, Linux, and Android, plus GPU-agnostic compact-block C API for Metal/DX12/WebGPU integrations
+* Optional bit-exact **Hybrid Vulkan Compute + CPU** backend (`src/vmxcodec_hybrid.h` + `vulkan/`, including GPU entropy encode and multi-slot `VMX_VulkanEncodeRing` pipelining) for GPU-resident and multi-channel workflows on Windows, Linux, and Android, plus GPU-agnostic compact-block C API for Metal/DX12/WebGPU integrations
 * Cross platform (Windows, macOS, Linux, Android/ARM64) with ARM NEON support provided via sse2neon
 
 ## License

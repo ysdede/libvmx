@@ -7,11 +7,13 @@
 #include "../vulkan/vmx_vulkan.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -476,6 +478,290 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 	return ok;
 }
 
+static bool VerifyEncodeRing(VMX_VulkanContext* vk)
+{
+	if (!VMX_VulkanGetGpuEntropy(vk))
+	{
+		printf("SKIP [encode_ring]: GPU entropy not supported on this device\n");
+		return true;
+	}
+
+	auto runSingleRingCase = [&](const char* name, int w, int h, bool hasAlpha, Pattern pattern,
+	                             int depth, bool hostStaging, bool zeroCopy, uint32_t stridePadBytes) -> bool {
+		const size_t imgBytes = static_cast<size_t>(w) * h * 4u;
+		const int numFrames = depth + 4;
+		std::vector<std::vector<BYTE>> frames(4);
+		std::vector<std::vector<BYTE>> refs(4);
+
+		VMX_INSTANCE* refVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_INSTANCE* ringVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		if (!refVmx || !ringVmx) return false;
+		const int maxStream = static_cast<int>(imgBytes) + (1 << 20);
+		std::vector<BYTE> tmpOut(maxStream);
+
+		for (int f = 0; f < 4; f++)
+		{
+			FillTestFrame(frames[f], w, h, hasAlpha && (f != 2), pattern);
+			// Perturb a few pixels per frame index so every rotating frame is distinct
+			for (int k = 0; k < 16 && k * 128 < static_cast<int>(imgBytes); k++)
+				frames[f][static_cast<size_t>(k) * 128u] ^= static_cast<BYTE>((f + 1) * 37);
+			VMX_SetQuality(refVmx, 85);
+			VMX_ERR err = hasAlpha
+				? VMX_EncodeBGRA(refVmx, frames[f].data(), w * 4, 0)
+				: VMX_EncodeBGRX(refVmx, frames[f].data(), w * 4, 0);
+			if (err != VMX_ERR_OK) return false;
+			int len = VMX_SaveTo(refVmx, tmpOut.data(), maxStream);
+			refs[f].assign(tmpOut.data(), tmpOut.data() + len);
+		}
+
+		VMX_SetQuality(ringVmx, 85);
+		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, ringVmx, hasAlpha, depth, hostStaging);
+		if (!ring || VMX_VulkanEncodeRingDepth(ring) != depth)
+		{
+			printf("FAIL [%s]: VMX_VulkanCreateEncodeRing failed\n", name);
+			VMX_VulkanDestroyEncodeRing(ring);
+			VMX_Destroy(refVmx); VMX_Destroy(ringVmx);
+			return false;
+		}
+
+		// Optional device buffers for GPU-resident path
+		VkDevice dev = VMX_VulkanGetDevice(vk);
+		std::vector<VkBuffer> devBufs(4, VK_NULL_HANDLE);
+		std::vector<VkDeviceMemory> devMems(4, VK_NULL_HANDLE);
+		if (!hostStaging)
+		{
+			VkBuffer stageBuf = VK_NULL_HANDLE;
+			VkDeviceMemory stageMem = VK_NULL_HANDLE;
+			VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+			                       &stageBuf, &stageMem);
+			void* sp = nullptr;
+			vkMapMemory(dev, stageMem, 0, imgBytes, 0, &sp);
+			for (int f = 0; f < 4; f++)
+			{
+				VMX_VulkanCreateBuffer(vk, imgBytes,
+				                       VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+				                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBufs[f], &devMems[f]);
+				memcpy(sp, frames[f].data(), imgBytes);
+				VMX_VulkanCopyBufferSync(vk, stageBuf, devBufs[f], imgBytes);
+			}
+			vkUnmapMemory(dev, stageMem);
+			vkDestroyBuffer(dev, stageBuf, nullptr);
+			vkFreeMemory(dev, stageMem, nullptr);
+		}
+
+		// Padded host copies when stridePadBytes > 0
+		const uint32_t rowBytes = static_cast<uint32_t>(w) * 4u;
+		const uint32_t paddedStride = rowBytes + stridePadBytes;
+		std::vector<std::vector<BYTE>> paddedFrames;
+		if (hostStaging && stridePadBytes > 0)
+		{
+			paddedFrames.resize(4);
+			for (int f = 0; f < 4; f++)
+			{
+				paddedFrames[f].assign(static_cast<size_t>(paddedStride) * h, 0xCC);
+				for (int y = 0; y < h; y++)
+					memcpy(paddedFrames[f].data() + static_cast<size_t>(y) * paddedStride,
+					       frames[f].data() + static_cast<size_t>(y) * rowBytes, rowBytes);
+			}
+		}
+
+		bool ok = true;
+		std::vector<int> slotFrame(depth, -1);
+		std::vector<BYTE> outBuf(maxStream);
+		auto checkWait = [&](int slot) {
+			if (slotFrame[slot] < 0) return;
+			bool nonOpaque = false;
+			VMX_VulkanTiming tm{};
+			int len = VMX_VulkanEncodeRingWait(ring, ringVmx, slot, outBuf.data(), maxStream, &nonOpaque, &tm);
+			const int f = slotFrame[slot];
+			slotFrame[slot] = -1;
+			if (len != static_cast<int>(refs[f].size()) || memcmp(outBuf.data(), refs[f].data(), len) != 0)
+			{
+				printf("FAIL [%s]: slot=%d frame=%d bitstream mismatch (got=%d exp=%zu)\n", name, slot, f, len, refs[f].size());
+				ok = false;
+			}
+			if (!tm.gpuEntropy)
+			{
+				printf("FAIL [%s]: slot=%d expected gpuEntropy=true\n", name, slot);
+				ok = false;
+			}
+			if (hasAlpha)
+			{
+				const bool expNonOpaque = (f != 2);
+				if (nonOpaque != expNonOpaque)
+				{
+					printf("FAIL [%s]: slot=%d nonOpaque=%d expected=%d\n", name, slot, nonOpaque ? 1 : 0, expNonOpaque ? 1 : 0);
+					ok = false;
+				}
+			}
+		};
+
+		for (int i = 0; i < numFrames && ok; i++)
+		{
+			const int slot = i % depth;
+			checkWait(slot);
+			const int f = i & 3;
+			VMX_SetQuality(ringVmx, 85);
+			bool sub = false;
+			if (!hostStaging)
+			{
+				sub = VMX_VulkanEncodeRingSubmitDeviceBuffer(ring, ringVmx, slot, devBufs[f], static_cast<uint32_t>(w));
+			}
+			else if (zeroCopy)
+			{
+				BYTE* mapped = VMX_VulkanEncodeRingMapHostInput(ring, slot);
+				if (!mapped) { printf("FAIL [%s]: MapHostInput returned null\n", name); ok = false; break; }
+				memcpy(mapped, frames[f].data(), imgBytes);
+				sub = VMX_VulkanEncodeRingSubmitHost(ring, ringVmx, slot, nullptr, 0);
+			}
+			else if (stridePadBytes > 0)
+			{
+				sub = VMX_VulkanEncodeRingSubmitHost(ring, ringVmx, slot, paddedFrames[f].data(), paddedStride);
+			}
+			else
+			{
+				sub = VMX_VulkanEncodeRingSubmitHost(ring, ringVmx, slot, frames[f].data(), 0);
+			}
+			if (!sub) { printf("FAIL [%s]: submit failed at i=%d\n", name, i); ok = false; break; }
+			slotFrame[slot] = f;
+		}
+		for (int i = 0; i < depth; i++) checkWait((numFrames + i) % depth);
+
+		VMX_VulkanDestroyEncodeRing(ring);
+		for (int f = 0; f < 4; f++)
+		{
+			if (devBufs[f]) vkDestroyBuffer(dev, devBufs[f], nullptr);
+			if (devMems[f]) vkFreeMemory(dev, devMems[f], nullptr);
+		}
+		VMX_Destroy(refVmx);
+		VMX_Destroy(ringVmx);
+		if (ok) printf("PASS %-32s %dx%d depth=%d (%d frames, 0 bit diffs)\n", name, w, h, depth, numFrames);
+		return ok;
+	};
+
+	if (!runSingleRingCase("Ring_GPU_1080p_BGRA_d3",    1920, 1080, true,  Pattern::Mixed, 3, false, false, 0)) return false;
+	if (!runSingleRingCase("Ring_GPU_4096_ZeroRun_d2",  4096,  128, true,  Pattern::Flat,  2, false, false, 0)) return false;
+	if (!runSingleRingCase("Ring_Host_1080p_BGRX_d3",   1920, 1080, false, Pattern::Mixed, 3, true,  false, 0)) return false;
+	if (!runSingleRingCase("Ring_Host_Padded_1080p_d3", 1920, 1080, true,  Pattern::Mixed, 3, true,  false, 64)) return false;
+	if (!runSingleRingCase("Ring_Host_ZeroCopy_d3",     1920, 1080, true,  Pattern::Mixed, 3, true,  true,  0)) return false;
+
+	// Adaptive quality sync test: submit 6 frames without resetting VMX_SetQuality and verify every frame decodes cleanly
+	{
+		const int w = 1280, h = 720, depth = 3;
+		std::vector<BYTE> src;
+		FillTestFrame(src, w, h, true, Pattern::Mixed);
+		VMX_INSTANCE* enc = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_INSTANCE* dec = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, depth, true);
+		if (!ring) { VMX_Destroy(enc); VMX_Destroy(dec); return false; }
+
+		std::vector<BYTE> out(static_cast<size_t>(w) * h * 4u + (1 << 20));
+		std::vector<BYTE> decBgra(static_cast<size_t>(w) * h * 4u);
+		std::vector<int> slotSubmittedQ(depth, -1);
+		bool ok = true;
+		auto verifyAdaptiveWait = [&](int slot) {
+			if (slotSubmittedQ[slot] < 0) return;
+			const int expectedQ = slotSubmittedQ[slot];
+			slotSubmittedQ[slot] = -1;
+			int len = VMX_VulkanEncodeRingWait(ring, enc, slot, out.data(), static_cast<int>(out.size()));
+			if (len <= 0 || VMX_LoadFrom(dec, out.data(), len) != VMX_ERR_OK)
+			{
+				printf("FAIL [Ring_AdaptiveQuality]: invalid bitstream len=%d\n", len);
+				ok = false;
+				return;
+			}
+			if (VMX_GetQuality(dec) != expectedQ)
+			{
+				printf("FAIL [Ring_AdaptiveQuality]: header Q=%d != submitted Q=%d\n", VMX_GetQuality(dec), expectedQ);
+				ok = false;
+				return;
+			}
+			if (VMX_DecodeBGRA(dec, decBgra.data(), w * 4) != VMX_ERR_OK)
+			{
+				printf("FAIL [Ring_AdaptiveQuality]: VMX_DecodeBGRA failed\n");
+				ok = false;
+			}
+		};
+		for (int i = 0; i < 6 && ok; i++)
+		{
+			const int slot = i % depth;
+			verifyAdaptiveWait(slot);
+			slotSubmittedQ[slot] = VMX_GetQuality(enc);
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, slot, src.data(), 0)) { ok = false; break; }
+		}
+		for (int i = 0; i < depth; i++) verifyAdaptiveWait((6 + i) % depth);
+		VMX_VulkanDestroyEncodeRing(ring);
+		VMX_Destroy(enc); VMX_Destroy(dec);
+		if (!ok) return false;
+		printf("PASS %-32s %dx%d depth=%d (6 adaptive frames decoded cleanly)\n", "Ring_AdaptiveQuality_d3", w, h, depth);
+	}
+
+	// Multi-thread concurrent rings sharing one VMX_VulkanContext
+	{
+		const int w = 1280, h = 720, nThreads = 4, depth = 2, framesPerThread = 12;
+		const size_t imgBytes = static_cast<size_t>(w) * h * 4u;
+		std::vector<BYTE> src;
+		FillTestFrame(src, w, h, true, Pattern::Mixed);
+
+		VMX_INSTANCE* refVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_SetQuality(refVmx, 85);
+		VMX_EncodeBGRA(refVmx, src.data(), w * 4, 0);
+		std::vector<BYTE> refStream(imgBytes + (1 << 20));
+		int refLen = VMX_SaveTo(refVmx, refStream.data(), static_cast<int>(refStream.size()));
+		refStream.resize(refLen);
+		VMX_Destroy(refVmx);
+
+		std::atomic<bool> allOk{ true };
+		std::vector<std::thread> workers;
+		for (int t = 0; t < nThreads; t++)
+		{
+			workers.emplace_back([&, t]() {
+				VMX_INSTANCE* vmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+				VMX_SetThreads(vmx, 1);
+				VMX_SetQuality(vmx, 85);
+				VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, vmx, true, depth, true);
+				if (!ring) { allOk.store(false); VMX_Destroy(vmx); return; }
+				std::vector<BYTE> out(imgBytes + (1 << 20));
+				std::vector<bool> active(depth, false);
+				for (int i = 0; i < framesPerThread; i++)
+				{
+					const int slot = i % depth;
+					if (active[slot])
+					{
+						int len = VMX_VulkanEncodeRingWait(ring, vmx, slot, out.data(), static_cast<int>(out.size()));
+						active[slot] = false;
+						if (len != refLen || memcmp(out.data(), refStream.data(), refLen) != 0) allOk.store(false);
+					}
+					VMX_SetQuality(vmx, 85);
+					if (!VMX_VulkanEncodeRingSubmitHost(ring, vmx, slot, src.data(), 0)) { allOk.store(false); break; }
+					active[slot] = true;
+				}
+				for (int i = 0; i < depth; i++)
+				{
+					const int slot = (framesPerThread + i) % depth;
+					if (active[slot])
+					{
+						int len = VMX_VulkanEncodeRingWait(ring, vmx, slot, out.data(), static_cast<int>(out.size()));
+						if (len != refLen || memcmp(out.data(), refStream.data(), refLen) != 0) allOk.store(false);
+					}
+				}
+				VMX_VulkanDestroyEncodeRing(ring);
+				VMX_Destroy(vmx);
+			});
+		}
+		for (auto& th : workers) th.join();
+		if (!allOk.load())
+		{
+			printf("FAIL [Ring_MultiThread_4x]: concurrent ring mismatch or failure\n");
+			return false;
+		}
+		printf("PASS %-32s %dx%d %d threads x %d frames (0 bit diffs)\n",
+		       "Ring_MultiThread_4x", w, h, nThreads, framesPerThread);
+	}
+	return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -543,6 +829,12 @@ int main(int argc, char** argv)
 			}
 		}
 		VMX_VulkanSetGpuEntropy(vk, true);
+		printf("-- pipelined encode ring (depth 2..3, host staging, adaptive Q, 4 threads) --\n");
+		if (!VerifyEncodeRing(vk))
+		{
+			VMX_VulkanDestroy(vk);
+			return 1;
+		}
 		printf("ALL VULKAN HYBRID BIT-EXACT TESTS PASSED!\n");
 	}
 
