@@ -112,3 +112,28 @@ Verified with `tests/vulkan_hybrid_test.cpp` (**0 bit differences** on encode, *
 | RTX 5090 + Ryzen 9 9950X3D | 4K BGRA Decode | 6.21 | 2.23 | **2.78×** |
 | RTX 5090 + Ryzen 9 9950X3D | 4K BGRX Decode | 5.35 | 1.30 | **4.12×** (770 FPS) |
 | RTX 5090 + Ryzen 9 9950X3D | 4K BGRX Encode | 4.36 | 2.80 | **1.56×** (2.29× CPU savings) |
+
+### End-to-end benchmark (`vmx_vulkan_e2e_bench`)
+
+The table above is the GPU-resident case on one synthetic frame. `tests/vulkan_e2e_bench.cpp`
+measures the rest: four content types (graphics, camera-like, mixed, noise), 1080p and 4K,
+BGRA and BGRX, and both data placements:
+
+- **Source/destination on the GPU** (render engine, Unreal texture): the CPU path pays a
+  full-frame readback (encode) or upload (decode).
+- **Source/destination in system RAM** (capture card, file, CPU renderer): the hybrid path pays a
+  full-frame upload (encode) or readback (decode).
+
+It prints wall time and process CPU time per frame (median), the GPU wait vs CPU entropy split,
+the Vulkan submit+fence round trip, and checks that every case is bit-exact.
+
+```powershell
+cmake -S tests -B build-vk -G "Visual Studio 17 2022" -A x64 -DVMX_BUILD_VULKAN=ON
+cmake --build build-vk --config Release --target vmx_vulkan_e2e_bench
+.\build-vk\Release\vmx_vulkan_e2e_bench.exe > e2e.md
+```
+
+Options: `--res 1080|4k|all`, `--threads N` (default 8), `--iters N`, `--content graphics,camera,mixed,noise`,
+`--device N`. On a software Vulkan device (llvmpipe/lavapipe, SwiftShader) it warns that GPU and transfer
+timings are not GPU speed; only the CPU-side columns are meaningful there.
+
