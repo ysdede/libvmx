@@ -22,9 +22,31 @@ static double NowMs()
 	return std::chrono::duration<double, std::milli>(clk::now().time_since_epoch()).count();
 }
 
-static void FillTestFrame(std::vector<BYTE>& bgra, int w, int h, bool withAlphaVariation)
+enum class Pattern {
+	Mixed,
+	// No AC coefficients at all: every Y (and alpha) slice plane is one zero run of 16 * width.
+	Flat,
+	// Flat, except the last 64 pixels of each slice's lower block row: a long zero run that ends
+	// in a nonzero coefficient instead of at the end of the plane.
+	FlatRightEdge,
+};
+
+static void FillTestFrame(std::vector<BYTE>& bgra, int w, int h, bool withAlphaVariation,
+                          Pattern pattern = Pattern::Mixed)
 {
 	bgra.resize(static_cast<size_t>(w) * h * 4u);
+	if (pattern != Pattern::Mixed)
+	{
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+			{
+				BYTE* px = bgra.data() + (static_cast<size_t>(y) * w + x) * 4u;
+				const bool textured = pattern == Pattern::FlatRightEdge && (y & 15) >= 8 && x >= w - 64;
+				px[0] = px[1] = px[2] = static_cast<BYTE>((textured && ((x ^ y) & 1)) ? 255 : 0);
+				px[3] = withAlphaVariation ? 128 : 255;
+			}
+		return;
+	}
 	uint32_t s = 0x12345678u;
 	for (int y = 0; y < h; y++)
 	{
@@ -73,13 +95,14 @@ struct CaseSpec {
 	bool hasAlpha;
 	int quality;
 	bool scalar = false; // force the non-AVX2 entropy path (ARM64/Android, x86 without AVX2/BMI2)
+	Pattern pattern = Pattern::Mixed;
 };
 
 static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
 {
 	const size_t imgBytes = static_cast<size_t>(tc.w) * tc.h * 4u;
 	std::vector<BYTE> src(imgBytes);
-	FillTestFrame(src, tc.w, tc.h, tc.hasAlpha);
+	FillTestFrame(src, tc.w, tc.h, tc.hasAlpha, tc.pattern);
 
 	VMX_SIZE sz{ tc.w, tc.h };
 	VMX_INSTANCE* cpuEnc = VMX_Create(sz, tc.profile, tc.cs);
@@ -480,6 +503,9 @@ int main(int argc, char** argv)
 			{ "720p_BGRA_601_OMT_HQ_Q50_scalar", 1280, 720, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT601, true, 50, true },
 			// SD: UV width 360 is not a multiple of 16, so VMX_Create picks the scalar path by itself.
 			{ "576p_BGRA_601_SQ_Q85",   720,  576, VMX_PROFILE_SQ,     VMX_COLORSPACE_BT601, true,  85 },
+			// From width 4096 a zero run can reach 65536, whose code is longer than 32 bits.
+			{ "4096_BGRA_zero_run_to_end",  4096, 128, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, true,  85, false, Pattern::Flat },
+			{ "7680_BGRX_zero_run_to_coef", 7680, 128, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709, false, 85, false, Pattern::FlatRightEdge },
 		};
 		// Every case runs with the encode entropy on the GPU (the default) and on the CPU.
 		for (int gpuEntropy = 1; gpuEntropy >= 0; gpuEntropy--)
