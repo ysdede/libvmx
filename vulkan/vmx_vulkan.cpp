@@ -153,6 +153,8 @@ static double NowMs()
 
 } // namespace
 
+static constexpr uint32_t kTsCount = 3; // encode: start, after DCT pass, after entropy pass
+
 struct VMX_VulkanContext {
 	bool ownsDevice = false;
 	VkInstance instance = VK_NULL_HANDLE;
@@ -165,6 +167,11 @@ struct VMX_VulkanContext {
 	VkCommandPool cmdPool = VK_NULL_HANDLE;
 	VkCommandBuffer cmdBuf = VK_NULL_HANDLE;
 	VkFence fence = VK_NULL_HANDLE;
+
+	// Timestamp queries around the compute passes (none when the queue has no timestamps).
+	VkQueryPool tsPool = VK_NULL_HANDLE;
+	uint64_t tsMask = 0;      // valid timestamp bits
+	double tsPeriodNs = 0.0;  // nanoseconds per timestamp tick
 
 	VkDescriptorSetLayout encDsl = VK_NULL_HANDLE;
 	VkPipelineLayout encPipeLayout = VK_NULL_HANDLE;
@@ -232,12 +239,51 @@ static void FreeGpuEntropyBufs(VMX_VulkanContext* ctx)
 	ctx->entReady = false;
 }
 
+static void CreateTimestampPool(VMX_VulkanContext* ctx)
+{
+	uint32_t qfCount = 0;
+	vkGetPhysicalDeviceQueueFamilyProperties(ctx->physDev, &qfCount, nullptr);
+	if (ctx->queueFamily >= qfCount) return;
+	std::vector<VkQueueFamilyProperties> qf(qfCount);
+	vkGetPhysicalDeviceQueueFamilyProperties(ctx->physDev, &qfCount, qf.data());
+	const uint32_t bits = qf[ctx->queueFamily].timestampValidBits;
+	VkPhysicalDeviceProperties props{};
+	vkGetPhysicalDeviceProperties(ctx->physDev, &props);
+	if (bits == 0 || props.limits.timestampPeriod <= 0.0f) return;
+
+	VkQueryPoolCreateInfo qpci{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+	qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+	qpci.queryCount = kTsCount;
+	if (vkCreateQueryPool(ctx->device, &qpci, nullptr, &ctx->tsPool) != VK_SUCCESS) { ctx->tsPool = VK_NULL_HANDLE; return; }
+	ctx->tsMask = (bits >= 64) ? ~0ull : ((1ull << bits) - 1ull);
+	ctx->tsPeriodNs = props.limits.timestampPeriod;
+}
+
+// Raw timestamps of the last submit (all zero if they cannot be read).
+static void ReadTimestamps(VMX_VulkanContext* ctx, uint32_t count, uint64_t* out)
+{
+	if (vkGetQueryPoolResults(ctx->device, ctx->tsPool, 0, count, count * sizeof(uint64_t), out, sizeof(uint64_t),
+	                          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+	{
+		for (uint32_t i = 0; i < count; i++) out[i] = 0;
+	}
+}
+
+// Milliseconds from timestamp a to b, or -1 when they could not be read.
+static double TsMs(const VMX_VulkanContext* ctx, uint64_t a, uint64_t b)
+{
+	if (a == 0 && b == 0) return -1.0;
+	const uint64_t d = (b - a) & ctx->tsMask;
+	return static_cast<double>(d) * ctx->tsPeriodNs * 1e-6;
+}
+
 static bool CreatePipelines(VMX_VulkanContext* ctx)
 {
 	VkCommandPoolCreateInfo cpci{ VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
 	cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 	cpci.queueFamilyIndex = ctx->queueFamily;
 	if (vkCreateCommandPool(ctx->device, &cpci, nullptr, &ctx->cmdPool) != VK_SUCCESS) return false;
+	CreateTimestampPool(ctx);
 
 	VkCommandBufferAllocateInfo cbai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
 	cbai.commandPool = ctx->cmdPool;
@@ -522,6 +568,7 @@ void VMX_VulkanDestroy(VMX_VulkanContext* ctx)
 		if (ctx->decPipeLayout) vkDestroyPipelineLayout(ctx->device, ctx->decPipeLayout, nullptr);
 		if (ctx->decDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->decDsl, nullptr);
 		if (ctx->fence) vkDestroyFence(ctx->device, ctx->fence, nullptr);
+		if (ctx->tsPool) vkDestroyQueryPool(ctx->device, ctx->tsPool, nullptr);
 		if (ctx->cmdPool) vkDestroyCommandPool(ctx->device, ctx->cmdPool, nullptr);
 		if (ctx->ownsDevice) vkDestroyDevice(ctx->device, nullptr);
 	}
@@ -757,9 +804,16 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 	vkCmdPipelineBarrier(ctx->cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 	                     0, 1, &mbFill, 0, nullptr, 0, nullptr);
 
+	const bool ts = ctx->tsPool != VK_NULL_HANDLE;
+	if (ts)
+	{
+		vkCmdResetQueryPool(ctx->cmdBuf, ctx->tsPool, 0, kTsCount);
+		vkCmdWriteTimestamp(ctx->cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, ctx->tsPool, 0);
+	}
 	vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
 	vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->encPipeLayout, 0, 1, &ctx->encDescSet, 0, nullptr);
 	vkCmdDispatch(ctx->cmdBuf, ctx->layout[1].blockCols, groupsY, 1);
+	if (ts) vkCmdWriteTimestamp(ctx->cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, ctx->tsPool, 1);
 
 	if (gpuEntropy)
 	{
@@ -772,6 +826,7 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 		vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->entPipeline);
 		vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->entPipeLayout, 0, 1, &ctx->entDescSet, 0, nullptr);
 		vkCmdDispatch(ctx->cmdBuf, ctx->sliceCount, 1, 1);
+		if (ts) vkCmdWriteTimestamp(ctx->cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, ctx->tsPool, 2);
 	}
 
 	// Copy tiny cursor buffer back to host + make shader writes host-visible
@@ -797,6 +852,9 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 	if (vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
 
 	const double t1 = NowMs();
+
+	uint64_t tsv[kTsCount] = {};
+	if (ts) ReadTimestamps(ctx, gpuEntropy ? 3u : 2u, tsv);
 
 	const uint32_t* cursors = static_cast<const uint32_t*>(ctx->encCursorHostBuf.mapped);
 	if (outNonOpaque) *outNonOpaque = (cursors[4u * ctx->sliceCount] != 0u);
@@ -841,6 +899,8 @@ static int EncodeOnce(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx, VkPipeline pipe
 		outTiming->totalMs = t2 - t0;
 		outTiming->compactReadOrWriteBytes = readBytes;
 		outTiming->gpuEntropy = gpuEntropy;
+		outTiming->gpuShaderMs = ts ? TsMs(ctx, tsv[0], tsv[1]) : -1.0;
+		outTiming->gpuEntropyShaderMs = (ts && gpuEntropy) ? TsMs(ctx, tsv[1], tsv[2]) : -1.0;
 	}
 	return encodedBytes;
 }
@@ -1032,9 +1092,16 @@ VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx
 	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(ctx->cmdBuf, &cbbi);
+	const bool ts = ctx->tsPool != VK_NULL_HANDLE;
+	if (ts)
+	{
+		vkCmdResetQueryPool(ctx->cmdBuf, ctx->tsPool, 0, kTsCount);
+		vkCmdWriteTimestamp(ctx->cmdBuf, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ctx->tsPool, 0);
+	}
 	vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->decPipeline);
 	vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->decPipeLayout, 0, 1, &ctx->decDescSet, 0, nullptr);
 	vkCmdDispatch(ctx->cmdBuf, ctx->layout[1].blockCols, static_cast<uint32_t>(qp.alignedHeight >> 3), 1);
+	if (ts) vkCmdWriteTimestamp(ctx->cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, ctx->tsPool, 1);
 	vkEndCommandBuffer(ctx->cmdBuf);
 
 	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
@@ -1046,10 +1113,14 @@ VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx
 	const double t2 = NowMs();
 	if (outTiming)
 	{
+		uint64_t tsv[2] = {};
+		if (ts) ReadTimestamps(ctx, 2u, tsv);
 		outTiming->cpuEntropyMs = t1 - t0;
 		outTiming->gpuSubmitWaitMs = t2 - t1;
 		outTiming->totalMs = t2 - t0;
 		outTiming->compactReadOrWriteBytes = static_cast<size_t>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR);
+		outTiming->gpuShaderMs = ts ? TsMs(ctx, tsv[0], tsv[1]) : -1.0;
+		outTiming->gpuEntropyShaderMs = -1.0;
 	}
 	return VMX_ERR_OK;
 }
