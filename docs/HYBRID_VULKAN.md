@@ -1,0 +1,112 @@
+# Hybrid Vulkan Compute + CPU Entropy Guide
+
+`libvmx` provides an optional, **100% VMX1 bit-exact** hybrid architecture that splits intra-frame video coding between GPU compute and CPU entropy:
+
+- **GPU Compute** handles massively parallel per-pixel / per-block work:
+  - Color conversion (`BGRA` / `BGRX` ↔ `YUV4224`, BT.601 & BT.709)
+  - 8×8 integer FDCT / IDCT
+  - Quantization / inverse quantization and zigzag compaction
+  - Optional GPU alpha-presence scan (`nonOpaqueFlag`)
+- **CPU (AVX2/BMI2, AVX-512, or portable scalar/NEON)** handles sequential Exp-Golomb AC entropy coding and slice framing (`VMX_EncodeFromCompactBlocks` / `VMX_DecodeToCompactBlocks`).
+
+Existing CPU-only callers (`VMX_Create`, `VMX_EncodeBGRA`, `VMX_DecodeBGRA`, `VMX_SaveTo`, `VMX_LoadFrom`, etc.) are completely unaffected, and Vulkan is strictly opt-in (`-DVMX_BUILD_VULKAN=ON`).
+
+---
+
+## Architecture & Data Flow
+
+### Hybrid Encode (GPU texture/buffer → VMX1 bitstream)
+1. Call `VMX_GetHybridQuantParams(instance, &qp)` and `VMX_GetHybridLayout(instance, planeCount, layout)`.
+2. Run the GPU compute pass (`vulkan/shaders/vmx_encode_bgra.comp` or your own Metal/HLSL/WGSL equivalent) to produce:
+   - Per-block headers (`VMX_HYBRID_BLOCK_HDR`: quantized DC, per-slice AC word offset, 64-bit nonzero AC mask).
+   - Compact packed `int16` AC pairs (`uint32_t[]`), written only for nonzero coefficients.
+   - Optional `nonOpaqueFlag` in `AtomicCur.Cursors[4 * SliceCount]` (eliminates full-frame CPU alpha scanning).
+3. Read back only the block headers and the actually used AC words per slice (~4–8 MiB at 4K instead of 31.6 MiB raw BGRA).
+4. Call `VMX_EncodeFromCompactBlocks(instance, planes, planeCount, interlaced)` followed by `VMX_SaveTo(instance, dst, maxLen)`.
+
+> **Adaptive bitrate note:** `VMX_SaveTo` updates `instance->Quality` after each frame to track the profile's target bitrate. Always synchronize `VMX_GetQuality` / `VMX_SetQuality` (and re-fetch `VMX_GetHybridQuantParams` when `qp.quality` changes) so the GPU quantization matrix matches the quality written into the VMX1 frame header.
+
+### Hybrid Decode (VMX1 bitstream → GPU texture/buffer)
+1. Call `VMX_LoadFrom(instance, src, len)`.
+2. Call `VMX_GetHybridQuantParams(instance, &qp)` and `VMX_GetHybridLayout(instance, planeCount, layout)`.
+3. Call `VMX_DecodeToCompactBlocks(instance, planes, planeCount)` to decode DC + sparse AC coefficients on CPU (skipping CPU IDCT, YUV→RGB, and full-frame output zero-fill).
+4. Upload only the block headers and used AC words to GPU (4.6×–7.5× smaller than raw BGRA).
+5. Run the GPU compute pass (`vulkan/shaders/vmx_decode_bgra.comp` or your own shader) to reconstruct bit-exact `BGRA` / `RGBA` pixels directly into GPU memory.
+
+---
+
+## Building with Vulkan Support
+
+### Prerequisites
+- CMake 3.16+
+- C++17 compiler (MSVC 2022, Clang, or GCC)
+- Vulkan SDK (only required when `-DVMX_BUILD_VULKAN=ON`; `glslc` is only needed if you modify `.comp` shaders and regenerate `vulkan/shaders/vmx_vulkan_shaders.inl`)
+
+### Windows (MSVC)
+```powershell
+cmake -S tests -B build-vk -G "Visual Studio 17 2022" -A x64 -DVMX_BUILD_VULKAN=ON
+cmake --build build-vk --config Release --parallel
+ctest --test-dir build-vk -C Release --output-on-failure
+```
+
+### Linux (GCC / Clang)
+```bash
+cmake -S tests -B build-vk -DCMAKE_BUILD_TYPE=Release -DVMX_BUILD_VULKAN=ON
+cmake --build build-vk -j
+ctest --test-dir build-vk --output-on-failure
+```
+
+### CPU-Only Build (Windows, Linux, macOS, ARM64 / Android)
+Omit `-DVMX_BUILD_VULKAN=ON` (default `OFF`). No Vulkan headers or libraries are required. The compact-block C API (`src/vmxcodec_hybrid.h`) is always compiled in with AVX2/BMI2 fast paths on x86_64 and portable scalar fallbacks on ARM64 / NEON.
+
+---
+
+## Quick Start: Standalone Vulkan Helper (`vulkan/vmx_vulkan.h`)
+
+```cpp
+#include "vmxcodec.h"
+#include "vmxcodec_hybrid.h"
+#include "vmx_vulkan.h"
+
+// 1. Initialize Vulkan context (creates its own VkDevice, or adapt to your app's VkDevice)
+VMX_VK_CONTEXT* vk = nullptr;
+if (VMX_VkCreate(&vk) == VMX_ERR_OK) {
+    VMX_SIZE sz = { 3840, 2160 };
+    VMX_INSTANCE* enc = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+    VMX_INSTANCE* dec = VMX_Create(sz, VMX_PROFILE_DEFAULT, VMX_COLORSPACE_BT709);
+
+    // Hybrid GPU encode (BGRA input -> VMX1 bitstream)
+    int encodedLen = 0;
+    VMX_VkEncodeBGRA(vk, enc, bgraPixels, width * 4, /*hasAlpha=*/1,
+                     bitstreamBuf, bitstreamCap, &encodedLen);
+
+    // Hybrid GPU decode (VMX1 bitstream -> BGRA output)
+    VMX_VkDecodeBGRA(vk, dec, bitstreamBuf, encodedLen, /*hasAlpha=*/1,
+                     outBgraPixels, width * 4);
+
+    VMX_Destroy(enc);
+    VMX_Destroy(dec);
+    VMX_VkDestroy(vk);
+}
+```
+
+### Integrating into Existing GPU Engines (Vulkan / Android / Metal / DX12)
+- **Vulkan (Windows, Linux, Android):** Both shaders (`vulkan/shaders/vmx_encode_bgra.comp` and `vulkan/shaders/vmx_decode_bgra.comp`) use pure `#version 450` GLSL with **no** `int16`/`int64` storage extensions, making them compatible with desktop and mobile Vulkan 1.1+ GPUs. For maximum performance, keep `AtomicCur` (`SliceCursors`) in `VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT` memory (zeroed via `vkCmdFillBuffer` or a transfer copy) rather than host-visible RAM.
+- **Metal (macOS / iOS) & DirectX 12 / WebGPU:** Port only the two compute kernels to MSL/HLSL/WGSL and call `VMX_GetHybridQuantParams`, `VMX_GetHybridLayout`, `VMX_EncodeFromCompactBlocks`, and `VMX_DecodeToCompactBlocks` from `src/vmxcodec_hybrid.h`.
+
+---
+
+## Bit-Exactness & Performance
+
+Verified with `tests/vulkan_hybrid_test.cpp` (**0 bit differences** on encode, **0 pixel differences** on decode across 1080p/4K, BT.601/BT.709, BGRA/BGRX, LQ/SQ/HQ profiles):
+
+### GPU-Resident 4K (`3840×2160`, 8 threads) vs Optimized CPU `libvmx`
+
+| Hardware | Mode | CPU (ms) | Hybrid GPU (ms) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| RTX A6000 + Threadripper PRO 3945WX | 4K BGRA Decode | 7.41 | 2.97 | **2.50×** |
+| RTX A6000 + Threadripper PRO 3945WX | 4K BGRX Decode | 6.43 | 1.78 | **3.62×** |
+| RTX A6000 + Threadripper PRO 3945WX | 4K BGRX Encode | 3.52 | 2.40 | **1.47×** (2.05× CPU savings) |
+| RTX 5090 + Ryzen 9 9950X3D | 4K BGRA Decode | 6.21 | 2.23 | **2.78×** |
+| RTX 5090 + Ryzen 9 9950X3D | 4K BGRX Decode | 5.35 | 1.30 | **4.12×** (770 FPS) |
+| RTX 5090 + Ryzen 9 9950X3D | 4K BGRX Encode | 4.36 | 2.80 | **1.56×** (2.29× CPU savings) |
