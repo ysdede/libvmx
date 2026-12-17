@@ -68,25 +68,26 @@ Omit `-DVMX_BUILD_VULKAN=ON` (default `OFF`). No Vulkan headers or libraries are
 #include "vmxcodec_hybrid.h"
 #include "vmx_vulkan.h"
 
-// 1. Initialize Vulkan context (creates its own VkDevice, or adapt to your app's VkDevice)
-VMX_VK_CONTEXT* vk = nullptr;
-if (VMX_VkCreate(&vk) == VMX_ERR_OK) {
-    VMX_SIZE sz = { 3840, 2160 };
+// 1. Create a Vulkan context (its own VkDevice), or wrap your engine's device with
+//    VMX_VulkanCreateExternal(physDev, device, computeQueue, queueFamilyIndex).
+VMX_VulkanContext* vk = VMX_VulkanCreateStandalone();
+if (vk) {
+    VMX_SIZE sz = { 3840, 2160 };   // width must be a multiple of 16 for the GPU path
     VMX_INSTANCE* enc = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
-    VMX_INSTANCE* dec = VMX_Create(sz, VMX_PROFILE_DEFAULT, VMX_COLORSPACE_BT709);
+    VMX_INSTANCE* dec = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 
-    // Hybrid GPU encode (BGRA input -> VMX1 bitstream)
-    int encodedLen = 0;
-    VMX_VkEncodeBGRA(vk, enc, bgraPixels, width * 4, /*hasAlpha=*/1,
-                     bitstreamBuf, bitstreamCap, &encodedLen);
+    // Hybrid GPU encode: BGRA pixels already in a device-local VkBuffer -> VMX1 bitstream.
+    // Returns the encoded length, or 0 on error (fall back to VMX_EncodeBGRA then).
+    int encodedLen = VMX_VulkanEncodeFromDeviceBuffer(vk, enc, srcBgraBuf, /*stridePixels=*/sz.width,
+                                                      /*hasAlpha=*/true, bitstreamBuf, bitstreamCap);
 
-    // Hybrid GPU decode (VMX1 bitstream -> BGRA output)
-    VMX_VkDecodeBGRA(vk, dec, bitstreamBuf, encodedLen, /*hasAlpha=*/1,
-                     outBgraPixels, width * 4);
+    // Hybrid GPU decode: VMX1 bitstream -> BGRA pixels in a device-local VkBuffer.
+    VMX_ERR err = VMX_VulkanDecodeToDeviceBuffer(vk, dec, bitstreamBuf, encodedLen,
+                                                 dstBgraBuf, /*stridePixels=*/sz.width, /*hasAlpha=*/true);
 
     VMX_Destroy(enc);
     VMX_Destroy(dec);
-    VMX_VkDestroy(vk);
+    VMX_VulkanDestroy(vk);
 }
 ```
 
