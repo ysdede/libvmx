@@ -697,6 +697,144 @@ static bool VerifyEncodeRing(VMX_VulkanContext* vk)
 		printf("PASS %-32s %dx%d depth=%d (6 adaptive frames decoded cleanly)\n", "Ring_AdaptiveQuality_d3", w, h, depth);
 	}
 
+	// A stream carries the quality and DC shift its frame was submitted with, and the settings the caller
+	// has on the instance are left as they were by VMX_VulkanEncodeRingWait.
+	{
+		const int w = 1280, h = 720;
+		const int kMinQuality = 10;
+		std::vector<BYTE> src;
+		FillTestFrame(src, w, h, true, Pattern::Mixed);
+		const int maxStream = w * h * 4 + (1 << 20);
+
+		// Every instance here gets the same explicit settings, so a stream can be compared with the CPU codec's.
+		auto makeInstance = [&](int quality, int shift, int frameMin, int frameMax) {
+			VMX_INSTANCE* inst = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+			VMX_SetEncodingParameters(inst, frameMin, frameMax, kMinQuality, shift);
+			VMX_SetQuality(inst, quality);
+			return inst;
+		};
+		auto setShift = [&](VMX_INSTANCE* inst, int shift) {
+			int fMin = 0, fMax = 0, minQ = 0, oldShift = 0;
+			VMX_GetEncodingParameters(inst, &fMin, &fMax, &minQ, &oldShift);
+			VMX_SetEncodingParameters(inst, fMin, fMax, minQ, shift);
+		};
+		auto getShift = [&](VMX_INSTANCE* inst) {
+			int fMin = 0, fMax = 0, minQ = 0, shift = 0;
+			VMX_GetEncodingParameters(inst, &fMin, &fMax, &minQ, &shift);
+			return shift;
+		};
+		// The CPU codec's stream and resulting quality for the same frame; frameMin/frameMax 0 means no rate control.
+		auto cpuRef = [&](int quality, int shift, int frameMin, int frameMax, int* qualityAfter) {
+			VMX_INSTANCE* ref = makeInstance(quality, shift, frameMin, frameMax);
+			VMX_EncodeBGRA(ref, src.data(), w * 4, 0);
+			std::vector<BYTE> out(maxStream);
+			const int len = VMX_SaveTo(ref, out.data(), maxStream);
+			out.resize(len > 0 ? len : 0);
+			if (qualityAfter) *qualityAfter = VMX_GetQuality(ref);
+			VMX_Destroy(ref);
+			return out;
+		};
+		std::vector<BYTE> out(maxStream);
+		bool ok = true;
+		auto expectStream = [&](const char* what, int len, const std::vector<BYTE>& ref) {
+			if (len != static_cast<int>(ref.size()) || memcmp(out.data(), ref.data(), ref.size()) != 0)
+			{
+				printf("FAIL [Ring_Params]: %s: stream differs from the CPU codec (got=%d exp=%zu)\n", what, len, ref.size());
+				ok = false;
+			}
+		};
+
+		// 1. DC shift changed on the instance between two submits to the same slot, quality unchanged.
+		{
+			VMX_INSTANCE* enc = makeInstance(85, 0, 0, 0);
+			VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, 1, true);
+			if (!ring) { VMX_Destroy(enc); return false; }
+			for (int shift : { 0, 2, 0 })
+			{
+				setShift(enc, shift);
+				VMX_SetQuality(enc, 85);
+				if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 0, src.data(), 0)) { ok = false; break; }
+				const int len = VMX_VulkanEncodeRingWait(ring, enc, 0, out.data(), maxStream);
+				expectStream("DC shift change between submits", len, cpuRef(85, shift, 0, 0, nullptr));
+			}
+			VMX_VulkanDestroyEncodeRing(ring);
+			VMX_Destroy(enc);
+		}
+
+		// 2. DC shift and quality changed on the instance after the submit and before the Wait.
+		{
+			VMX_INSTANCE* enc = makeInstance(85, 2, 0, 0);
+			VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, 2, true);
+			if (!ring) { VMX_Destroy(enc); return false; }
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 0, src.data(), 0)) ok = false;
+			setShift(enc, 0);
+			VMX_SetQuality(enc, 60);
+			const int callerQ = VMX_GetQuality(enc);
+			const int len = VMX_VulkanEncodeRingWait(ring, enc, 0, out.data(), maxStream);
+			expectStream("settings changed between submit and Wait", len, cpuRef(85, 2, 0, 0, nullptr));
+			if (getShift(enc) != 0 || VMX_GetQuality(enc) != callerQ)
+			{
+				printf("FAIL [Ring_Params]: Wait changed the caller's settings (shift=%d quality=%d, expected 0 and %d)\n",
+				       getShift(enc), VMX_GetQuality(enc), callerQ);
+				ok = false;
+			}
+			VMX_VulkanDestroyEncodeRing(ring);
+			VMX_Destroy(enc);
+		}
+
+		// 3. The caller lowers the quality while frames are in flight: later Waits keep that quality, and
+		//    each frame still carries the quality it was submitted with.
+		{
+			VMX_INSTANCE* enc = makeInstance(85, 0, 0, 0);
+			VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, 3, true);
+			if (!ring) { VMX_Destroy(enc); return false; }
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 0, src.data(), 0)) ok = false;
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 1, src.data(), 0)) ok = false;
+			int len = VMX_VulkanEncodeRingWait(ring, enc, 0, out.data(), maxStream);
+			expectStream("slot 0 at quality 85", len, cpuRef(85, 0, 0, 0, nullptr));
+			VMX_SetQuality(enc, 50);
+			const int loweredQ = VMX_GetQuality(enc);
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 2, src.data(), 0)) ok = false;
+			len = VMX_VulkanEncodeRingWait(ring, enc, 1, out.data(), maxStream);
+			expectStream("slot 1 at quality 85", len, cpuRef(85, 0, 0, 0, nullptr));
+			if (VMX_GetQuality(enc) != loweredQ)
+			{
+				printf("FAIL [Ring_Params]: Wait reset the caller's quality to %d, expected %d\n", VMX_GetQuality(enc), loweredQ);
+				ok = false;
+			}
+			len = VMX_VulkanEncodeRingWait(ring, enc, 2, out.data(), maxStream);
+			expectStream("slot 2 at the lowered quality", len, cpuRef(loweredQ, 0, 0, 0, nullptr));
+			VMX_VulkanDestroyEncodeRing(ring);
+			VMX_Destroy(enc);
+		}
+
+		// 4. Rate control follows the caller's quality, not the quality of the frame that just finished.
+		{
+			const int frameMin = 1, frameMax = 2; // every frame is above the target range
+			VMX_INSTANCE* enc = makeInstance(85, 0, frameMin, frameMax);
+			VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, 2, true);
+			if (!ring) { VMX_Destroy(enc); return false; }
+			if (!VMX_VulkanEncodeRingSubmitHost(ring, enc, 0, src.data(), 0)) ok = false;
+			VMX_SetQuality(enc, 50);
+			const int callerQ = VMX_GetQuality(enc);
+			int expectedQ = 0;
+			cpuRef(callerQ, 0, frameMin, frameMax, &expectedQ);
+			const int len = VMX_VulkanEncodeRingWait(ring, enc, 0, out.data(), maxStream);
+			expectStream("rate control frame", len, cpuRef(85, 0, frameMin, frameMax, nullptr));
+			if (VMX_GetQuality(enc) != expectedQ)
+			{
+				printf("FAIL [Ring_Params]: quality after Wait is %d, expected %d (the step from the caller's %d)\n",
+				       VMX_GetQuality(enc), expectedQ, callerQ);
+				ok = false;
+			}
+			VMX_VulkanDestroyEncodeRing(ring);
+			VMX_Destroy(enc);
+		}
+
+		if (!ok) return false;
+		printf("PASS %-32s %dx%d (DC shift, quality and rate control follow the submit)\n", "Ring_Params", w, h);
+	}
+
 	// Multi-thread concurrent rings sharing one VMX_VulkanContext
 	{
 		const int w = 1280, h = 720, nThreads = 4, depth = 2, framesPerThread = 12;
