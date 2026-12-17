@@ -28,6 +28,10 @@
  * --cpu-entropy measures the hybrid encode with the CPU entropy path instead. With GPU
  * entropy, the encode "Entropy" column is the CPU writing the frame from the GPU's streams.
  *
+ * A last table gives the GPU execution time of each compute pass from Vulkan timestamp
+ * queries (DCT/quantization, GPU entropy, IDCT), which a busy GPU or the submit round trip
+ * does not hide. "-" means the queue has no timestamps.
+ *
  * Usage: vmx_vulkan_e2e_bench [--res 1080|4k|all] [--threads N] [--iters N]
  *                             [--content graphics,camera,mixed,noise] [--device N]
  *                             [--cpu-entropy]
@@ -251,10 +255,12 @@ struct Row {
 	double encCpuGpuSrc = 0, encHybGpuSrc = 0, encCpuHostSrc = 0, encHybHostSrc = 0;
 	double encCpuGpuSrcCpu = 0, encHybGpuSrcCpu = 0, encCpuHostSrcCpu = 0, encHybHostSrcCpu = 0;
 	double encGpuWait = 0, encEntropy = 0, encUpload = 0, encReadback = 0;
+	double encShader = -1, encEntShader = -1; // GPU timestamps, -1 if none
 	// decode
 	double decCpuGpuDst = 0, decHybGpuDst = 0, decCpuHostDst = 0, decHybHostDst = 0;
 	double decCpuGpuDstCpu = 0, decHybGpuDstCpu = 0, decCpuHostDstCpu = 0, decHybHostDstCpu = 0;
 	double decGpuWait = 0, decEntropy = 0, decUpload = 0, decReadback = 0;
+	double decShader = -1;
 };
 
 bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& ct,
@@ -321,7 +327,7 @@ bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& 
 	row.streamMB = cpuLen / (1024.0 * 1024.0);
 
 	Series eCG, eHG, eCH, eHH, dCG, dHG, dCH, dHH;
-	std::vector<double> eWait, eEnt, eUp, eRb, dWait, dEnt, dUp, dRb;
+	std::vector<double> eWait, eEnt, eUp, eRb, dWait, dEnt, dUp, dRb, eSh, eEntSh, dSh;
 	for (int i = 0; i < iters; i++)
 	{
 		// Restore the source frame in RAM (later steps reuse the staging buffer). Not timed.
@@ -358,6 +364,8 @@ bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& 
 		eHG.Add(Measure([&] { hybEncode(); }));
 		eWait.push_back(et.gpuSubmitWaitMs);
 		eEnt.push_back(et.cpuEntropyMs);
+		if (et.gpuShaderMs >= 0) eSh.push_back(et.gpuShaderMs);
+		if (et.gpuEntropyShaderMs >= 0) eEntSh.push_back(et.gpuEntropyShaderMs);
 
 		// --- Decode, destination on the GPU (devOut) ---
 		{
@@ -373,6 +381,7 @@ bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& 
 		dHG.Add(Measure([&] { hybDecode(); }));
 		dWait.push_back(dt.gpuSubmitWaitMs);
 		dEnt.push_back(dt.cpuEntropyMs);
+		if (dt.gpuShaderMs >= 0) dSh.push_back(dt.gpuShaderMs);
 
 		// --- Decode, destination in system RAM ---
 		dCH.Add(Measure([&] { cpuDecode(cpuOut.data()); }));
@@ -394,6 +403,9 @@ bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& 
 	row.decCpuGpuDst = dCG.W(); row.decHybGpuDst = dHG.W(); row.decCpuHostDst = dCH.W(); row.decHybHostDst = dHH.W();
 	row.decCpuGpuDstCpu = dCG.C(); row.decHybGpuDstCpu = dHG.C(); row.decCpuHostDstCpu = dCH.C(); row.decHybHostDstCpu = dHH.C();
 	row.decGpuWait = Median(dWait); row.decEntropy = Median(dEnt); row.decUpload = Median(dUp); row.decReadback = Median(dRb);
+	if (!eSh.empty()) row.encShader = Median(eSh);
+	if (!eEntSh.empty()) row.encEntShader = Median(eEntSh);
+	if (!dSh.empty()) row.decShader = Median(dSh);
 
 	vkUnmapMemory(dev, mStage);
 	vkDestroyBuffer(dev, devIn, nullptr); vkFreeMemory(dev, mDevIn, nullptr);
@@ -520,6 +532,17 @@ int main(int argc, char** argv)
 		       r.res.c_str(), r.content.c_str(), r.fmt.c_str(),
 		       r.encCpuGpuSrcCpu, r.encHybGpuSrcCpu, r.encCpuHostSrcCpu, r.encHybHostSrcCpu,
 		       r.decCpuGpuDstCpu, r.decHybGpuDstCpu, r.decCpuHostDstCpu, r.decHybHostDstCpu);
+
+	printf("\n## GPU execution time per frame, ms (timestamp queries, median; \"-\" = not available)\n\n");
+	printf("| Size | Content | Fmt | Encode: DCT/quant pass | Entropy pass | Decode: IDCT pass |\n");
+	printf("|---|---|---|---:|---:|---:|\n");
+	for (const Row& r : rows)
+	{
+		char a[32], b[32], c[32];
+		auto f = [](char* buf, double v) { if (v < 0) snprintf(buf, 32, "-"); else snprintf(buf, 32, "%.3f", v); };
+		f(a, r.encShader); f(b, r.encEntShader); f(c, r.decShader);
+		printf("| %s | %s | %s | %s | %s | %s |\n", r.res.c_str(), r.content.c_str(), r.fmt.c_str(), a, b, c);
+	}
 
 	printf("\nBit-exact (hybrid encode == CPU encode, hybrid decode == CPU decode) for every case: %s\n", allExact ? "yes" : "NO");
 	for (const Row& r : rows)

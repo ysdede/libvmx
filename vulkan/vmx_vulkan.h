@@ -20,6 +20,11 @@ struct VMX_VulkanTiming {
 	double totalMs = 0.0;
 	size_t compactReadOrWriteBytes = 0; // encode with GPU entropy: slice stream bytes read back instead
 	bool gpuEntropy = false;       // encode: the entropy coding ran on the GPU for this frame
+	// GPU execution time of the compute passes from timestamp queries, -1 where the queue has no
+	// timestamps. Encode: gpuShaderMs is the DCT/quantization pass, gpuEntropyShaderMs the entropy
+	// pass (-1 when the entropy ran on the CPU). Decode: gpuShaderMs is the IDCT pass.
+	double gpuShaderMs = -1.0;
+	double gpuEntropyShaderMs = -1.0;
 };
 
 struct VMX_VulkanContext;
