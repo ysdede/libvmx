@@ -647,11 +647,11 @@ int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
 	return encodedBytes;
 }
 
-int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
-                                         VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,
-                                         uint32_t strideUVBytes, uint32_t uvOffsetBytes,
-                                         BYTE* dstBitstream, int maxBitstreamLen,
-                                         VMX_VulkanTiming* outTiming)
+static int EncodeSemiPlanar420(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                               VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,
+                               uint32_t strideUVBytes, uint32_t uvOffsetBytes, bool swapUV,
+                               BYTE* dstBitstream, int maxBitstreamLen,
+                               VMX_VulkanTiming* outTiming)
 {
 	if (!ctx || !vmx || !srcNv12DeviceBuf || !dstBitstream || maxBitstreamLen <= 0) return 0;
 	if (VMX_VulkanPrepare(ctx, vmx, false) != VMX_ERR_OK) return 0;
@@ -679,6 +679,7 @@ int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* v
 		ubo.PlaneAcBase[p] = ctx->acBase[p];
 		ubo.PlaneSliceAcStride[p] = ctx->layout[p].sliceAcWordStride;
 	}
+	ubo.PlaneBlockCols[3] = swapUV ? 1u : 0u; // SwapUV in vmx_encode_nv12.comp (NV21)
 	memcpy(ubo.Corr, qp.corr, sizeof(ubo.Corr));
 	memcpy(ubo.Recip, qp.recip, sizeof(ubo.Recip));
 	memcpy(ubo.Scale, qp.scale, sizeof(ubo.Scale));
@@ -764,6 +765,26 @@ int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* v
 		outTiming->compactReadOrWriteBytes = static_cast<size_t>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR) + usedAcWords * sizeof(uint32_t);
 	}
 	return encodedBytes;
+}
+
+int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,
+                                         uint32_t strideUVBytes, uint32_t uvOffsetBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming)
+{
+	return EncodeSemiPlanar420(ctx, vmx, srcNv12DeviceBuf, strideYBytes, strideUVBytes, uvOffsetBytes, false,
+	                           dstBitstream, maxBitstreamLen, outTiming);
+}
+
+int VMX_VulkanEncodeNV21FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcNv21DeviceBuf, uint32_t strideYBytes,
+                                         uint32_t strideVUBytes, uint32_t vuOffsetBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming)
+{
+	return EncodeSemiPlanar420(ctx, vmx, srcNv21DeviceBuf, strideYBytes, strideVUBytes, vuOffsetBytes, true,
+	                           dstBitstream, maxBitstreamLen, outTiming);
 }
 
 VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,

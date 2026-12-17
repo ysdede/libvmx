@@ -25,15 +25,16 @@ static uint64_t mix(uint64_t cur, uint64_t v) {
     return cur ^ (v + 0x9e3779b97f4a7c15ull + (cur << 6) + (cur >> 2));
 }
 
-enum class Fmt { BGRA, BGRX, UYVY, YUY2, NV12, YV12, P216, PA16 };
+enum class Fmt { BGRA, BGRX, UYVY, YUY2, NV12, YV12, P216, PA16, NV21 };
 static const Fmt kAllFormats[] = {Fmt::BGRA, Fmt::BGRX, Fmt::UYVY, Fmt::YUY2,
-                                  Fmt::NV12, Fmt::YV12, Fmt::P216, Fmt::PA16};
+                                  Fmt::NV12, Fmt::YV12, Fmt::P216, Fmt::PA16, Fmt::NV21};
 static const char* fmt_name(Fmt f) {
     switch (f) {
     case Fmt::BGRA: return "BGRA"; case Fmt::BGRX: return "BGRX";
     case Fmt::UYVY: return "UYVY"; case Fmt::YUY2: return "YUY2";
     case Fmt::NV12: return "NV12"; case Fmt::YV12: return "YV12";
     case Fmt::P216: return "P216"; case Fmt::PA16: return "PA16";
+    case Fmt::NV21: return "NV21";
     }
     return "?";
 }
@@ -69,6 +70,7 @@ static void fill_input(std::vector<BYTE>& buf, int w, int h, Fmt fmt, int frame)
         }
         break;
     case Fmt::NV12:
+    case Fmt::NV21:
         buf.resize(static_cast<size_t>(w) * h * 2 + 64);
         for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
             uint32_t n = next();
@@ -79,6 +81,7 @@ static void fill_input(std::vector<BYTE>& buf, int w, int h, Fmt fmt, int frame)
             BYTE* uv = buf.data() + static_cast<size_t>(w) * h + static_cast<size_t>(y) * w + x;
             uv[0] = static_cast<BYTE>((x + y * 2 + frame * 3 + ((n >> 8) & 15)) & 255);
             uv[1] = static_cast<BYTE>((x * 2 - y + frame * 7 + ((n >> 16) & 15)) & 255);
+            if (fmt == Fmt::NV21) std::swap(uv[0], uv[1]); // same picture as NV12, chroma stored V,U
         }
         break;
     case Fmt::YV12:
@@ -170,6 +173,8 @@ static VMX_ERR encode_frame(VMX_INSTANCE* inst, Fmt fmt, int w, int h, int inter
     case Fmt::YUY2: return VMX_EncodeYUY2(inst, input.data(), w * 2, interlaced);
     case Fmt::NV12:
         return VMX_EncodeNV12(inst, input.data(), w, input.data() + static_cast<size_t>(w) * h, w, interlaced);
+    case Fmt::NV21:
+        return VMX_EncodeNV21(inst, input.data(), w, input.data() + static_cast<size_t>(w) * h, w, interlaced);
     case Fmt::YV12: {
         BYTE* u = input.data() + static_cast<size_t>(w) * h;
         BYTE* v = u + static_cast<size_t>(w / 2) * (h / 2);
@@ -188,6 +193,7 @@ static VMX_ERR decode_frame(VMX_INSTANCE* inst, Fmt fmt, int w, int h, std::vect
     case Fmt::BGRX: return VMX_DecodeBGRX(inst, out.data(), stride);
     case Fmt::UYVY:
     case Fmt::NV12:
+    case Fmt::NV21:
     case Fmt::YV12: return VMX_DecodeUYVY(inst, out.data(), stride);
     case Fmt::YUY2: return VMX_DecodeYUY2(inst, out.data(), stride);
     case Fmt::P216: return VMX_DecodeP216(inst, out.data(), stride);
@@ -373,7 +379,7 @@ static void test_roundtrip_matrix() {
 
 static void test_interlaced() {
     const int heights[] = {480, 576, 1080};
-    const Fmt fmts[] = {Fmt::BGRA, Fmt::BGRX, Fmt::UYVY, Fmt::YUY2, Fmt::NV12, Fmt::YV12, Fmt::P216, Fmt::PA16};
+    const Fmt fmts[] = {Fmt::BGRA, Fmt::BGRX, Fmt::UYVY, Fmt::YUY2, Fmt::NV12, Fmt::YV12, Fmt::P216, Fmt::PA16, Fmt::NV21};
     for (int h : heights) {
         for (Fmt f : fmts) {
             RunResult r1 = run_roundtrip(64, h, f, 1, false, 1, 80, 0, 1);
@@ -393,6 +399,26 @@ static void test_interlaced() {
     RunResult p = run_roundtrip(64, 200, Fmt::BGRA, 1, false, 0, 80, 0, 1);
     RunResult i = run_roundtrip(64, 200, Fmt::BGRA, 1, false, 1, 80, 0, 1);
     expect(p.ok && i.ok && p.stream == i.stream && p.out == i.out, "interlaced unsupported height fallback");
+}
+
+// NV21 holds the same picture as NV12 with each chroma pair stored V,U, so both must produce the same stream.
+static void test_nv21_matches_nv12() {
+    const int dims[][2] = {{16, 16}, {18, 16}, {30, 18}, {64, 32}, {322, 178}, {640, 360}, {1920, 1080}};
+    for (const auto& d : dims) {
+        for (int threads : {1, 4}) {
+            for (bool noAvx2 : {false, true}) {
+                RunResult a = run_roundtrip(d[0], d[1], Fmt::NV12, threads, noAvx2, 0, 80, 0, 1);
+                RunResult b = run_roundtrip(d[0], d[1], Fmt::NV21, threads, noAvx2, 0, 80, 0, 1);
+                expect(a.ok && b.ok && a.stream == b.stream && a.out == b.out && a.preview == b.preview,
+                       "NV21 matches NV12");
+            }
+        }
+    }
+    for (int h : {480, 576, 1080}) {
+        RunResult a = run_roundtrip(64, h, Fmt::NV12, 4, false, 1, 80, 0, 1);
+        RunResult b = run_roundtrip(64, h, Fmt::NV21, 4, false, 1, 80, 0, 1);
+        expect(a.ok && b.ok && a.stream == b.stream && a.out == b.out, "NV21 matches NV12 interlaced");
+    }
 }
 
 static void test_encoding_modes() {
@@ -681,6 +707,7 @@ int main() {
     test_create_and_param_checks();
     test_roundtrip_matrix();
     test_interlaced();
+    test_nv21_matches_nv12();
     test_encoding_modes();
     test_preview_apis();
     test_bgrx_to_uyvy();
