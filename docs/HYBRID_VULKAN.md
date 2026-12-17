@@ -137,20 +137,33 @@ Options: `--res 1080|4k|all`, `--threads N` (default 8), `--iters N`, `--content
 `--device N`. On a software Vulkan device (llvmpipe/lavapipe, SwiftShader) it warns that GPU and transfer
 timings are not GPU speed; only the CPU-side columns are meaningful there.
 
-Results from Dec 17, 2026 (8 threads, OMT_SQ Q85, Unreal Editor and Nodos running on the same GPU at about 40% load,
-all 16 cases bit-exact). Speedup is CPU wall time / hybrid wall time; below 1 the CPU path is faster.
+Results from Dec 17, 2026 (8 threads, OMT_SQ Q85, Unreal Editor and Nodos running on the same GPU at about
+40% load, all 16 cases bit-exact). "Before" is the first run; "after" is the same machines and load once the
+compact entropy code was vectorized (#33). Speedup is CPU wall time / hybrid wall time; below 1 the CPU path is
+faster. Runs vary by about ±15% between them, so only the noise rows changed beyond that.
 
-| Case | RTX A6000 + TR PRO 3945WX | RTX 5090 + Ryzen 9 9950X3D |
-| --- | ---: | ---: |
-| Encode, frame on GPU, graphics/camera/mixed BGRX, 1080p | 1.28–1.54× | 1.17–1.70× |
-| Encode, frame on GPU, graphics/camera/mixed BGRX, 4K | 1.51–1.80× | 1.27–1.97× |
-| Decode, frame to GPU, graphics/camera/mixed BGRX, 1080p | 1.77–2.44× | 1.73–2.23× |
-| Decode, frame to GPU, graphics/camera/mixed BGRX, 4K | 2.08–2.80× | 1.54–2.81× |
-| Mixed content with alpha (BGRA), frame on GPU | 0.99–1.52× | 0.84–1.64× |
-| Noise (worst case), frame on GPU | 0.73–0.98× | 0.58–0.76× |
-| Frame in system RAM, any content | 0.31–0.65× | 0.20–0.65× |
+| Case | RTX A6000 + TR PRO 3945WX, before | after | RTX 5090 + Ryzen 9 9950X3D, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Encode, frame on GPU, graphics/camera/mixed BGRX, 1080p | 1.28–1.54× | 1.24–1.38× | 1.17–1.70× | 1.24–1.73× |
+| Encode, frame on GPU, graphics/camera/mixed BGRX, 4K | 1.51–1.80× | 1.64–1.98× | 1.27–1.97× | 1.39–2.58× |
+| Decode, frame to GPU, graphics/camera/mixed BGRX, 1080p | 1.77–2.44× | 1.74–2.26× | 1.73–2.23× | 1.85–2.24× |
+| Decode, frame to GPU, graphics/camera/mixed BGRX, 4K | 2.08–2.80× | 1.90–2.58× | 1.54–2.81× | 1.65–2.36× |
+| Mixed content with alpha (BGRA), frame on GPU | 0.99–1.52× | 1.19–1.58× | 0.84–1.64× | 0.84–1.75× |
+| Noise (worst case), frame on GPU | 0.73–0.98× | 0.96–1.15× | 0.58–0.76× | 0.70–1.02× |
+| Frame in system RAM, any content | 0.31–0.65× | 0.31–0.71× | 0.20–0.65× | 0.27–0.64× |
+
+4K noise, CPU entropy step of the hybrid path, ms per frame (before → after):
+
+| Card | Encode BGRA | Encode BGRX | Decode BGRA | Decode BGRX |
+| --- | ---: | ---: | ---: | ---: |
+| RTX A6000 | 11.66 → 9.15 | 7.12 → 5.34 | 8.19 → 7.36 | 4.93 → 4.49 |
+| RTX 5090 | 6.96 → 4.88 | 4.57 → 3.18 | 5.15 → 3.71 | 3.28 → 2.38 |
 
 The gain on the GPU side comes mostly from not moving the raw frame over PCIe (about 0.5 ms at 1080p and
 1.4–2.3 ms at 4K each way); a frame that already sits in RAM pays that transfer on the hybrid side instead.
-On high-entropy content the CPU entropy stage dominates and the hybrid path is slower.
+Before #33, the hybrid path's CPU entropy step on noise took longer than the whole CPU encode; it is now below
+it on both cards. What remains on high-entropy content is the GPU wait, which grows with the amount of compact
+data the shader writes to (encode) or reads from (decode) system memory: at 4K about 4 MB for graphics against
+25–40 MB for noise. The hybrid wall time is the GPU wait plus the entropy step, since the two run one after the
+other within a frame.
 
