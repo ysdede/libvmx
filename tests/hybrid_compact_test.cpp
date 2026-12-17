@@ -237,6 +237,41 @@ bool RunCase(int w, int h, bool alpha, int kind, bool bench, int threads, int it
 				printf("FAIL %dx%d %s %s slice streams: %d vs %d bytes\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX", len, refLen);
 				ok = false;
 			}
+			// In place: the streams already at their final positions behind a 5-byte header reserve,
+			// as Nodos OMT's output node lays them out; only the header and lengths are written.
+			if (parsed)
+			{
+				int fmin = 0, fmax = 0, minq = 0, dcShift = 0;
+				VMX_GetEncodingParameters(re, &fmin, &fmax, &minq, &dcShift);
+				const size_t hdr = dcShift > 0 ? 5 : 3, reserve = 5;
+				std::vector<BYTE> inpl((size_t)maxStream + reserve, 0xAA);
+				size_t pos = reserve;
+				for (int pass = 0; pass < 2; pass++)
+					for (int i = 0; i < slices; i++)
+					{
+						const uint32_t n = lens[2 * i + pass];
+						pos += 4;
+						memcpy(inpl.data() + pos, pass ? acs.data() + (size_t)i * acCap : dcs.data() + (size_t)i * dcCap, n);
+						pos += n;
+					}
+				VMX_SetQuality(re, 85);
+				BYTE* frame = inpl.data() + (reserve - hdr);
+				const int ilen = VMX_SaveFromSliceStreams(re, planes, 0, nullptr, 0, nullptr, 0, lens.data(), frame,
+				                                          maxStream);
+				if (ilen != refLen || memcmp(frame, ref.data(), refLen) != 0)
+				{
+					printf("FAIL %dx%d %s %s slice streams in place: %d vs %d bytes\n", w, h, kinds[kind],
+					       alpha ? "BGRA" : "BGRX", ilen, refLen);
+					ok = false;
+				}
+				// Only one of the two stream pointers is an error.
+				if (VMX_SaveFromSliceStreams(re, planes, 0, dcs.data(), dcCap, nullptr, 0, lens.data(), out.data(),
+				                             maxStream) != 0)
+				{
+					printf("FAIL %dx%d slice streams with one null pointer accepted\n", w, h);
+					ok = false;
+				}
+			}
 			// A stream one byte past the capacity is refused, as the CPU encoder refuses it.
 			lens[1] = acCap + 1u;
 			if (parsed && VMX_SaveFromSliceStreams(re, planes, 0, dcs.data(), dcCap, acs.data(), acCap,
@@ -247,7 +282,7 @@ bool RunCase(int w, int h, bool alpha, int kind, bool bench, int threads, int it
 			}
 		}
 	}
-	if (ok) printf("PASS %dx%d %-8s %s (ordered, shuffled, tight, slice streams bit-exact)\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX");
+	if (ok) printf("PASS %dx%d %-8s %s (ordered, shuffled, tight, slice streams bit-exact, in place)\n", w, h, kinds[kind], alpha ? "BGRA" : "BGRX");
 
 	if (ok && bench)
 	{

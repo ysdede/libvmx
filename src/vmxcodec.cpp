@@ -1598,7 +1598,10 @@ VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int
                                      const BYTE* acStreams, size_t acSliceStride,
                                      const uint32_t* lengths, BYTE* dst, int maxLen)
 {
-	if (!instance || !dcStreams || !acStreams || !lengths || !dst || maxLen <= 0) return 0;
+	if (!instance || !lengths || !dst || maxLen <= 0) return 0;
+	//Both null: the streams already sit at their final positions in dst, so only the header and lengths are written.
+	const bool inPlace = !dcStreams && !acStreams;
+	if (!inPlace && (!dcStreams || !acStreams)) return 0;
 	if (planeCount != 3 && planeCount != 4) return 0;
 	const int slicecount = instance->SliceCount;
 	for (int i = 0; i < slicecount; i++)
@@ -1642,12 +1645,15 @@ VMX_API int VMX_SaveFromSliceStreams(VMX_INSTANCE* instance, int planeCount, int
 		for (int i = 0; i < slicecount; i++)
 		{
 			const uint32_t len = lengths[2 * i + pass];
-			const BYTE* src = pass ? acStreams + (size_t)i * acSliceStride : dcStreams + (size_t)i * dcSliceStride;
 			CHECKBUFF_SAVE((size_t)len + 4);
 			memcpy(b, &len, sizeof(uint32_t));
 			b += 4;
-			jobs.push_back({ b, src, len });
-			totalBytes += len;
+			const BYTE* src = inPlace ? b : (pass ? acStreams + (size_t)i * acSliceStride : dcStreams + (size_t)i * dcSliceStride);
+			if (!inPlace)
+			{
+				jobs.push_back({ b, src, len });
+				totalBytes += len;
+			}
 			if (!pass)
 			{
 				VMX_SLICE_DATA& d = instance->Slices[i]->DC;
