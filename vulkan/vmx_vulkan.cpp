@@ -153,6 +153,7 @@ struct VMX_VulkanContext {
 	VkDescriptorSetLayout encDsl = VK_NULL_HANDLE;
 	VkPipelineLayout encPipeLayout = VK_NULL_HANDLE;
 	VkPipeline encPipeline = VK_NULL_HANDLE;
+	VkPipeline encNv12Pipeline = VK_NULL_HANDLE;
 
 	VkDescriptorSetLayout decDsl = VK_NULL_HANDLE;
 	VkPipelineLayout decPipeLayout = VK_NULL_HANDLE;
@@ -240,6 +241,17 @@ static bool CreatePipelines(VMX_VulkanContext* ctx)
 	cpci2.layout = ctx->encPipeLayout;
 	VkResult r = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci2, nullptr, &ctx->encPipeline);
 	vkDestroyShaderModule(ctx->device, encMod, nullptr);
+	if (r != VK_SUCCESS) return false;
+
+	smci.codeSize = sizeof(kVmxEncodeNv12Spv);
+	smci.pCode = kVmxEncodeNv12Spv;
+	VkShaderModule encNv12Mod = VK_NULL_HANDLE;
+	if (vkCreateShaderModule(ctx->device, &smci, nullptr, &encNv12Mod) != VK_SUCCESS) return false;
+
+	cpci2.stage.module = encNv12Mod;
+	cpci2.layout = ctx->encPipeLayout;
+	r = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci2, nullptr, &ctx->encNv12Pipeline);
+	vkDestroyShaderModule(ctx->device, encNv12Mod, nullptr);
 	if (r != VK_SUCCESS) return false;
 
 	// Decode DSL: 3 SSBO + 1 UBO
@@ -410,6 +422,7 @@ void VMX_VulkanDestroy(VMX_VulkanContext* ctx)
 		FreeBuf(ctx->device, ctx->decUboBuf);
 		if (ctx->descPool) vkDestroyDescriptorPool(ctx->device, ctx->descPool, nullptr);
 		if (ctx->encPipeline) vkDestroyPipeline(ctx->device, ctx->encPipeline, nullptr);
+		if (ctx->encNv12Pipeline) vkDestroyPipeline(ctx->device, ctx->encNv12Pipeline, nullptr);
 		if (ctx->encPipeLayout) vkDestroyPipelineLayout(ctx->device, ctx->encPipeLayout, nullptr);
 		if (ctx->encDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->encDsl, nullptr);
 		if (ctx->decPipeline) vkDestroyPipeline(ctx->device, ctx->decPipeline, nullptr);
@@ -621,6 +634,125 @@ int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
 	}
 
 	if (VMX_EncodeFromCompactBlocks(vmx, hp, planes, 0) != VMX_ERR_OK) return 0;
+	int encodedBytes = VMX_SaveTo(vmx, dstBitstream, maxBitstreamLen);
+
+	const double t2 = NowMs();
+	if (outTiming)
+	{
+		outTiming->gpuSubmitWaitMs = t1 - t0;
+		outTiming->cpuEntropyMs = t2 - t1;
+		outTiming->totalMs = t2 - t0;
+		outTiming->compactReadOrWriteBytes = static_cast<size_t>(ctx->totalHdrBlocks) * sizeof(VMX_HYBRID_BLOCK_HDR) + usedAcWords * sizeof(uint32_t);
+	}
+	return encodedBytes;
+}
+
+int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,
+                                         uint32_t strideUVBytes, uint32_t uvOffsetBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming)
+{
+	if (!ctx || !vmx || !srcNv12DeviceBuf || !dstBitstream || maxBitstreamLen <= 0) return 0;
+	if (VMX_VulkanPrepare(ctx, vmx, false) != VMX_ERR_OK) return 0;
+
+	VMX_HYBRID_QUANT_PARAMS qp{};
+	VMX_GetHybridQuantParams(vmx, &qp);
+	if ((qp.height & 1) != 0) return 0;
+	if (strideYBytes < static_cast<uint32_t>(qp.width) || strideUVBytes < static_cast<uint32_t>(qp.width)) return 0;
+
+	const double t0 = NowMs();
+
+	EncodeParamsUBO ubo{};
+	ubo.Width = static_cast<uint32_t>(qp.width);
+	ubo.Height = static_cast<uint32_t>(qp.height);
+	ubo.AlignedHeight = static_cast<uint32_t>(qp.alignedHeight);
+	ubo.StridePixels = strideYBytes;       // StrideYBytes in vmx_encode_nv12.comp
+	ubo.SliceCount = static_cast<uint32_t>(qp.sliceCount);
+	ubo.ColorSpace = strideUVBytes;        // StrideUVBytes in vmx_encode_nv12.comp
+	ubo.DcShift = static_cast<uint32_t>(qp.dcShift);
+	ubo.HasAlpha = uvOffsetBytes;          // UvOffsetBytes in vmx_encode_nv12.comp
+	for (int p = 0; p < 3; p++)
+	{
+		ubo.PlaneBlockCols[p] = ctx->layout[p].blockCols;
+		ubo.PlaneHdrBase[p] = ctx->hdrBase[p];
+		ubo.PlaneAcBase[p] = ctx->acBase[p];
+		ubo.PlaneSliceAcStride[p] = ctx->layout[p].sliceAcWordStride;
+	}
+	memcpy(ubo.Corr, qp.corr, sizeof(ubo.Corr));
+	memcpy(ubo.Recip, qp.recip, sizeof(ubo.Recip));
+	memcpy(ubo.Scale, qp.scale, sizeof(ubo.Scale));
+	memcpy(ctx->encUboBuf.mapped, &ubo, sizeof(ubo));
+
+	VkDescriptorBufferInfo bi[5] = {
+		{ srcNv12DeviceBuf, 0, VK_WHOLE_SIZE },
+		{ ctx->encHdrBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encAcBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encCursorDevBuf.buf, 0, VK_WHOLE_SIZE },
+		{ ctx->encUboBuf.buf, 0, sizeof(EncodeParamsUBO) },
+	};
+	VkWriteDescriptorSet wd[5] = {};
+	for (int i = 0; i < 5; i++)
+	{
+		wd[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		wd[i].dstSet = ctx->encDescSet;
+		wd[i].dstBinding = i;
+		wd[i].descriptorCount = 1;
+		wd[i].descriptorType = (i < 4) ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		wd[i].pBufferInfo = &bi[i];
+	}
+	vkUpdateDescriptorSets(ctx->device, 5, wd, 0, nullptr);
+
+	vkResetFences(ctx->device, 1, &ctx->fence);
+	vkResetCommandBuffer(ctx->cmdBuf, 0);
+	VkCommandBufferBeginInfo cbbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(ctx->cmdBuf, &cbbi);
+
+	vkCmdFillBuffer(ctx->cmdBuf, ctx->encCursorDevBuf.buf, 0, ctx->encCursorDevBuf.size, 0);
+	VkMemoryBarrier mbFill{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbFill.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	mbFill.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+	vkCmdPipelineBarrier(ctx->cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+	                     0, 1, &mbFill, 0, nullptr, 0, nullptr);
+
+	vkCmdBindPipeline(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->encNv12Pipeline);
+	vkCmdBindDescriptorSets(ctx->cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ctx->encPipeLayout, 0, 1, &ctx->encDescSet, 0, nullptr);
+	vkCmdDispatch(ctx->cmdBuf, ctx->layout[1].blockCols, static_cast<uint32_t>(qp.alignedHeight >> 3), 1);
+
+	VkMemoryBarrier mbPost{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+	mbPost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+	mbPost.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_HOST_READ_BIT;
+	vkCmdPipelineBarrier(ctx->cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+	                     VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+	                     0, 1, &mbPost, 0, nullptr, 0, nullptr);
+	VkBufferCopy curCopy{ 0, 0, ctx->encCursorDevBuf.size };
+	vkCmdCopyBuffer(ctx->cmdBuf, ctx->encCursorDevBuf.buf, ctx->encCursorHostBuf.buf, 1, &curCopy);
+	vkEndCommandBuffer(ctx->cmdBuf);
+
+	VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+	si.commandBufferCount = 1;
+	si.pCommandBuffers = &ctx->cmdBuf;
+	if (vkQueueSubmit(ctx->queue, 1, &si, ctx->fence) != VK_SUCCESS) return 0;
+	if (vkWaitForFences(ctx->device, 1, &ctx->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return 0;
+
+	const double t1 = NowMs();
+
+	const uint32_t* cursors = static_cast<const uint32_t*>(ctx->encCursorHostBuf.mapped);
+	VMX_HYBRID_PLANE hp[3] = {};
+	auto* baseHdr = static_cast<VMX_HYBRID_BLOCK_HDR*>(ctx->encHdrBuf.mapped);
+	auto* baseAc = static_cast<uint32_t*>(ctx->encAcBuf.mapped);
+	size_t usedAcWords = 0;
+	for (int p = 0; p < 3; p++)
+	{
+		hp[p] = ctx->layout[p];
+		hp[p].blocks = baseHdr + ctx->hdrBase[p];
+		hp[p].acWords = baseAc + ctx->acBase[p];
+		for (uint32_t s = 0; s < ctx->sliceCount; s++)
+			usedAcWords += cursors[p * ctx->sliceCount + s];
+	}
+
+	if (VMX_EncodeFromCompactBlocks(vmx, hp, 3, 0) != VMX_ERR_OK) return 0;
 	int encodedBytes = VMX_SaveTo(vmx, dstBitstream, maxBitstreamLen);
 
 	const double t2 = NowMs();

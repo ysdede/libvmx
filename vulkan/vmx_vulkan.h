@@ -48,6 +48,16 @@ int VMX_VulkanEncodeFromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                      bool* outNonOpaque = nullptr,
                                      VMX_VulkanTiming* outTiming = nullptr);
 
+// Hybrid NV12 Encode (mobile/camera YUV 4:2:0 input):
+// GPU (NV12 device buffer: Y at byte 0, interleaved UV at uvOffsetBytes -> FDCT + Quant + Compact)
+// -> CPU entropy -> VMX_SaveTo. Bit-exact with VMX_EncodeNV12 for width%16 == 0 and even height.
+// Returns encoded byte count (>0 on success, 0 on error).
+int VMX_VulkanEncodeNV12FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcNv12DeviceBuf, uint32_t strideYBytes,
+                                         uint32_t strideUVBytes, uint32_t uvOffsetBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming = nullptr);
+
 // Hybrid Decode: CPU VMX_LoadFrom + entropy decode into mapped compact staging -> GPU (InvQuant + IDCT + YUV->BGRA) -> device buffer.
 VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                        const BYTE* srcBitstream, int bitstreamLen,

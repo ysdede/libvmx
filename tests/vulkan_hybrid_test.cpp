@@ -337,6 +337,106 @@ static void BenchRes(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, int thr
 	VMX_Destroy(cpuEnc); VMX_Destroy(gpuEnc); VMX_Destroy(cpuDec); VMX_Destroy(gpuDec);
 }
 
+struct Nv12CaseSpec {
+	const char* name;
+	int w, h;
+	VMX_PROFILE profile;
+	int quality;
+	uint32_t stridePadY;
+	uint32_t stridePadUV;
+	uint32_t extraUvGap;
+	bool scalar;
+};
+
+static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
+{
+	const uint32_t strideY = static_cast<uint32_t>(tc.w) + tc.stridePadY;
+	const uint32_t strideUV = static_cast<uint32_t>(tc.w) + tc.stridePadUV;
+	const uint32_t uvOffset = strideY * static_cast<uint32_t>(tc.h) + tc.extraUvGap;
+	const size_t totalBytes = static_cast<size_t>(uvOffset) + static_cast<size_t>(strideUV) * static_cast<size_t>(tc.h >> 1);
+	const size_t allocBytes = (totalBytes + 3u) & ~size_t(3u);
+
+	std::vector<BYTE> nv12(allocBytes, 0xA5);
+	uint32_t rng = 0x13572468u ^ static_cast<uint32_t>(tc.w * 31 + tc.h * 17 + tc.quality);
+	auto nextRnd = [&]() -> uint32_t {
+		rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+		return rng;
+	};
+	for (int y = 0; y < tc.h; y++)
+	{
+		for (int x = 0; x < tc.w; x++)
+		{
+			uint32_t v = static_cast<uint32_t>((x * 219) / tc.w + 16);
+			if (((x >> 4) + (y >> 4)) & 1) v ^= (nextRnd() & 31u);
+			nv12[static_cast<size_t>(y) * strideY + x] = static_cast<BYTE>(v & 0xFFu);
+		}
+	}
+	for (int y = 0; y < (tc.h >> 1); y++)
+	{
+		for (int cx = 0; cx < (tc.w >> 1); cx++)
+		{
+			size_t o = static_cast<size_t>(uvOffset) + static_cast<size_t>(y) * strideUV + cx * 2u;
+			nv12[o + 0] = static_cast<BYTE>(16 + ((cx * 224) / (tc.w >> 1)) ^ (nextRnd() & 15u));
+			nv12[o + 1] = static_cast<BYTE>(16 + ((y * 224) / (tc.h >> 1)) ^ (nextRnd() & 15u));
+		}
+	}
+
+	VMX_SIZE sz = { tc.w, tc.h };
+	VMX_INSTANCE* cpuEnc = VMX_Create(sz, tc.profile, VMX_COLORSPACE_BT709);
+	VMX_INSTANCE* gpuEnc = VMX_Create(sz, tc.profile, VMX_COLORSPACE_BT709);
+	VMX_SetQuality(cpuEnc, tc.quality);
+	VMX_SetQuality(gpuEnc, tc.quality);
+	if (tc.scalar) { cpuEnc->avx2 = 0; gpuEnc->avx2 = 0; }
+
+	const int maxStream = tc.w * tc.h * 4 + 1024 * 1024;
+	std::vector<BYTE> cpuStream(maxStream), gpuStream(maxStream);
+
+	if (VMX_EncodeNV12(cpuEnc, nv12.data(), static_cast<int>(strideY),
+	                   nv12.data() + uvOffset, static_cast<int>(strideUV), 0) != VMX_ERR_OK)
+	{
+		printf("FAIL [%s]: CPU VMX_EncodeNV12 failed\n", tc.name);
+		return false;
+	}
+	int cpuLen = VMX_SaveTo(cpuEnc, cpuStream.data(), maxStream);
+
+	VkDevice dev = VMX_VulkanGetDevice(vk);
+	VkBuffer hostBuf = VK_NULL_HANDLE, devBuf = VK_NULL_HANDLE;
+	VkDeviceMemory hostMem = VK_NULL_HANDLE, devMem = VK_NULL_HANDLE;
+	VMX_VulkanCreateBuffer(vk, allocBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &hostBuf, &hostMem);
+	VMX_VulkanCreateBuffer(vk, allocBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBuf, &devMem);
+	void* p = nullptr;
+	vkMapMemory(dev, hostMem, 0, allocBytes, 0, &p);
+	memcpy(p, nv12.data(), allocBytes);
+	vkUnmapMemory(dev, hostMem);
+	VMX_VulkanCopyBufferSync(vk, hostBuf, devBuf, allocBytes);
+
+	int gpuLen = VMX_VulkanEncodeNV12FromDeviceBuffer(
+		vk, gpuEnc, devBuf, strideY, strideUV, uvOffset, gpuStream.data(), maxStream);
+
+	bool ok = true;
+	if (gpuLen != cpuLen || gpuLen <= 0 || memcmp(cpuStream.data(), gpuStream.data(), cpuLen) != 0)
+	{
+		int firstDiff = -1;
+		int minLen = (cpuLen < gpuLen) ? cpuLen : gpuLen;
+		for (int i = 0; i < minLen; i++)
+			if (cpuStream[i] != gpuStream[i]) { firstDiff = i; break; }
+		printf("FAIL [%s]: NV12 BITSTREAM MISMATCH! cpuLen=%d gpuLen=%d firstDiff=%d\n",
+			tc.name, cpuLen, gpuLen, firstDiff);
+		ok = false;
+	}
+	else
+	{
+		printf("PASS %-32s %dx%d stream=%d B (0 bit diffs, NV12)\n", tc.name, tc.w, tc.h, cpuLen);
+	}
+
+	vkDestroyBuffer(dev, hostBuf, nullptr); vkFreeMemory(dev, hostMem, nullptr);
+	vkDestroyBuffer(dev, devBuf, nullptr); vkFreeMemory(dev, devMem, nullptr);
+	VMX_Destroy(cpuEnc); VMX_Destroy(gpuEnc);
+	return ok;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -368,6 +468,20 @@ int main(int argc, char** argv)
 		for (const auto& tc : cases)
 		{
 			if (!VerifyCase(vk, tc))
+			{
+				VMX_VulkanDestroy(vk);
+				return 1;
+			}
+		}
+		const Nv12CaseSpec nv12Cases[] = {
+			{ "1080p_NV12_OMT_SQ_Q85",        1920, 1080, VMX_PROFILE_OMT_SQ, 85, 0,  0,  0, false },
+			{ "4K_NV12_OMT_HQ_Q90",           3840, 2160, VMX_PROFILE_OMT_HQ, 90, 0,  0,  0, false },
+			{ "1080p_NV12_padded_scalar",     1920, 1080, VMX_PROFILE_SQ,     75, 6, 10,  3, true  },
+			{ "576p_NV12_SD_scalar",           720,  576, VMX_PROFILE_OMT_SQ, 80, 0,  0,  0, false },
+		};
+		for (const auto& tc : nv12Cases)
+		{
+			if (!VerifyNV12Case(vk, tc))
 			{
 				VMX_VulkanDestroy(vk);
 				return 1;
