@@ -2264,6 +2264,13 @@ static inline void VMX_HybridFlushScalar(VMX_SLICE_DATA& d)
 
 static inline void VMX_HybridEncodeDcScalar(VMX_SLICE_DATA& d, int delta)
 {
+	// The VMX1 bitstream codes a zero DC delta as "11" (2 bits), not as the
+	// 1-bit Exp-Golomb code "1". See EncodeDC in vmxcodec_common.h.
+	if (delta == 0)
+	{
+		VMX_HybridPutBitsScalar(d, 3u, 2u);
+		return;
+	}
 	int v = delta;
 	int sign = v >> 31;
 	uint32_t mag = (uint32_t)(((v << 1) ^ sign) + 1);
@@ -2376,6 +2383,15 @@ static void VMX_DecodeCompactPlaneScalar(VMX_INSTANCE* instance, VMX_SLICE_SET* 
 	for (int b = 0; b < blocks; b++)
 	{
 		uint32_t v = VMX_HybridReadExpGolombScalar(dcPtr, dcBuf, dcLeft, dcEnd);
+		if (v == 1u)
+		{
+			// Zero DC delta is coded as "11": skip the second bit.
+			if (dcLeft == 0)
+			{
+				while (dcLeft <= 56 && dcPtr < dcEnd) { dcBuf = (dcBuf << 8) | (uint64_t)(*dcPtr++); dcLeft += 8; }
+			}
+			if (dcLeft > 0) dcLeft--;
+		}
 		uint32_t vm = v - 1u;
 		int32_t d = (int32_t)((vm >> 1) ^ (0u - (vm & 1u)));
 		short dc = (short)(d * dcScale + dcPred);
@@ -2400,7 +2416,13 @@ static void VMX_DecodeCompactPlaneScalar(VMX_INSTANCE* instance, VMX_SLICE_SET* 
 	int16_t curVals[64];
 	uint32_t curCnt = 0;
 
+	// Matches the AVX2/reference decoders: a block is "entered" (full IDCT rather than the
+	// DC-only broadcast) when any AC symbol, zero run or value, starts inside it. This is
+	// reported as bit 0 of maskLo, exactly like VMX_CompactOneBlock256.
+	bool curEntered = false;
 	auto flushBlock = [&](int blkIdx) {
+		if (curEntered) curMask |= 1ULL;
+		curEntered = false;
 		outBlocks[blkIdx].maskLo = (uint32_t)(curMask & 0xFFFFFFFFULL);
 		outBlocks[blkIdx].maskHi = (uint32_t)(curMask >> 32);
 		if (curCnt)
@@ -2420,6 +2442,7 @@ static void VMX_DecodeCompactPlaneScalar(VMX_INSTANCE* instance, VMX_SLICE_SET* 
 	{
 		while (acLeft <= 56 && acPtr < acEnd) { acBuf = (acBuf << 8) | (uint64_t)(*acPtr++); acLeft += 8; }
 		if (acLeft == 0) break;
+		if ((pos >> 6) == curBlock) curEntered = true;
 		uint64_t isZeroRun = (acBuf >> (acLeft - 1)) & 1ULL;
 		acLeft--;
 		if (isZeroRun)
@@ -2467,7 +2490,7 @@ static void VMX_DecodeCompactPlaneScalar(VMX_INSTANCE* instance, VMX_SLICE_SET* 
 			}
 		}
 	}
-	if (curBlock < blocks && curCnt)
+	if (curBlock < blocks && (curCnt || curEntered))
 	{
 		flushBlock(curBlock);
 	}
