@@ -24,6 +24,7 @@
 */
 #pragma once
 #include "vmxcodec.h"
+#include "vmxcodec_hybrid.h"
 #if defined(AVX2)
 
 #if defined(__GNUC__) && !defined(__lzcnt)
@@ -62,5 +63,8 @@ void VMX_P216ToPlanar_256(BYTE* srcY, int srcStrideY, BYTE* srcUV, int srcStride
 void VMX_PlanarToP216_256(BYTE* ysrc, int ystride, BYTE* usrc, int ustride, BYTE* vsrc, int vstride, BYTE* dstY, int dstStrideY, BYTE* dstUV, int dstStrideUV, VMX_SIZE size);
 void VMX_BGRXToUYVYInternal_256(BYTE* pSrc, int srcStride, BYTE* pDst, int iStride, VMX_SIZE sz, const ByteBGRXVec* colorTables);
 int VMX_BGRXToUYVYConditionalInternal_256(BYTE* pSrc, BYTE* pSrcPrev, int srcStride, BYTE* pDst, int iStride, VMX_SIZE sz, const ByteBGRXVec* colorTables);
+void VMX_EncodeCompactPlane256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_HYBRID_PLANE* hp, int sliceIdx);
+void VMX_DecodeCompactPlanePair256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* sA, VMX_SLICE_SET* sB, VMX_HYBRID_PLANE* hp, int sliceIdxA, int sliceIdxB);
+void VMX_DecodeCompactPlaneSingle256(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, VMX_HYBRID_PLANE* hp, int sliceIdx);
 
 #endif

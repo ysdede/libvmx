@@ -24,6 +24,7 @@
 */
 #include "pch.h"
 #include "vmxcodec.h"
+#include "vmxcodec_hybrid.h"
 #include <vector>
 #include "thread_tasks.h"
 #include <thread>
@@ -34,6 +35,9 @@
 
 #if defined(X64)
 #include "vmxcodec_x86.h"
+#if defined(AVX2)
+#include "vmxcodec_avx2.h"
+#endif
 #endif
 
 #if defined(ARM64)
@@ -2209,4 +2213,433 @@ VMX_API float VMX_CalculatePSNR(BYTE* p1, BYTE* p2, int stride, int bytesPerPixe
 VMX_API int VMX_Test(VMX_INSTANCE* instance, short * src, short * dst)
 {
 	return 0;
+}
+
+//===========================================================================
+// Hybrid compact-block API (GPU / external transform + CPU entropy coding).
+//===========================================================================
+
+static inline uint32_t VMX_HybridAcToMagSignPlusOneScalar(int16_t raw)
+{
+	int32_t r = (int32_t)raw;
+	int32_t doubled = r + r;
+	if (doubled > 32767) doubled = 32767;
+	else if (doubled < -32768) doubled = -32768;
+	return (uint32_t)(uint16_t)((int16_t)(doubled ^ (r >> 15)) + 1);
+}
+
+static inline void VMX_HybridPutBitsScalar(VMX_SLICE_DATA& d, uint64_t code, uint32_t len)
+{
+	if (!len) return;
+	if (d.BitsLeft > (int)len)
+	{
+		d.BitsLeft -= (int)len;
+		d.Temp |= (buffer_t)(code << d.BitsLeft);
+	}
+	else
+	{
+		int rem = (int)len - d.BitsLeft;
+		if (d.BitsLeft > 0) d.Temp |= (buffer_t)(code >> rem);
+		buffer_t o = VMX_BUFFERSWAP(d.Temp);
+		memcpy(d.StreamPos, &o, sizeof(buffer_t));
+		d.StreamPos += sizeof(buffer_t);
+		d.BitsLeft = VMX_BITSSIZE - rem;
+		d.Temp = rem ? (buffer_t)(code << d.BitsLeft) : 0;
+	}
+}
+
+static inline void VMX_HybridFlushScalar(VMX_SLICE_DATA& d)
+{
+	int used = VMX_BITSSIZE - d.BitsLeft;
+	int bytes = (used + 7) >> 3;
+	if (bytes > 0)
+	{
+		buffer_t o = VMX_BUFFERSWAP(d.Temp);
+		memcpy(d.StreamPos, &o, (size_t)bytes);
+		d.StreamPos += bytes;
+	}
+	d.Temp = 0;
+	d.BitsLeft = VMX_BITSSIZE;
+}
+
+static inline void VMX_HybridEncodeDcScalar(VMX_SLICE_DATA& d, int delta)
+{
+	int v = delta;
+	int sign = v >> 31;
+	uint32_t mag = (uint32_t)(((v << 1) ^ sign) + 1);
+	uint32_t bits = 0;
+	for (uint32_t t = mag; t > 0; t >>= 1) bits++;
+	uint32_t len = bits * 2 - 1;
+	VMX_HybridPutBitsScalar(d, (uint64_t)mag, len);
+}
+
+static void VMX_EncodeCompactPlaneScalar(VMX_SLICE_SET* s, const VMX_HYBRID_PLANE* hp, int sliceIdx)
+{
+	const int blocks = (int)hp->blockCols * 2;
+	const VMX_HYBRID_BLOCK_HDR* inBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
+	const uint32_t* acWords = hp->acWords;
+
+	VMX_SLICE_DATA dataDC = s->DC;
+	VMX_SLICE_DATA dataAC = s->AC;
+	short dcPred = 0;
+	uint32_t numZeros = 0;
+
+	auto putZeroRun = [&](uint32_t n) {
+		if (!n) return;
+		uint32_t bits = 0;
+		for (uint32_t t = n; t > 0; t >>= 1) bits++;
+		uint64_t code = ((uint64_t)1 << (bits * 2 - 1u)) | (uint64_t)n;
+		VMX_HybridPutBitsScalar(dataAC, code, bits * 2u);
+	};
+
+	for (int b = 0; b < blocks; b++)
+	{
+		const VMX_HYBRID_BLOCK_HDR& hdr = inBlocks[b];
+		short dc = (short)hdr.dc;
+		VMX_HybridEncodeDcScalar(dataDC, (int)(short)(dc - dcPred));
+		dcPred = dc;
+
+		uint64_t m = ((uint64_t)hdr.maskHi << 32) | (uint64_t)(hdr.maskLo & ~1u);
+		if (!m)
+		{
+			numZeros += 64u;
+			continue;
+		}
+		const int16_t* ac16 = reinterpret_cast<const int16_t*>(acWords + hdr.acWordOffset);
+		uint32_t acIdx = 0;
+		uint32_t last = 0;
+		bool first = true;
+		for (uint32_t p = 1; p < 64u; p++)
+		{
+			if (!((m >> p) & 1ULL)) continue;
+			uint32_t run = first ? (numZeros + p) : (p - last - 1u);
+			first = false;
+			last = p;
+			putZeroRun(run);
+			uint32_t v = VMX_HybridAcToMagSignPlusOneScalar(ac16[acIdx++]);
+			uint32_t vbits = 0;
+			for (uint32_t t = v; t > 0; t >>= 1) vbits++;
+			VMX_HybridPutBitsScalar(dataAC, (uint64_t)v, vbits * 2u - 1u);
+		}
+		numZeros = 63u - last;
+	}
+	if (numZeros) putZeroRun(numZeros);
+	VMX_HybridFlushScalar(dataAC);
+	VMX_HybridFlushScalar(dataDC);
+	s->DC = dataDC;
+	s->AC = dataAC;
+}
+
+static inline uint32_t VMX_HybridReadExpGolombScalar(const BYTE*& ptr, uint64_t& buf, int& bitsLeft, const BYTE* end)
+{
+	auto refill = [&]() {
+		while (bitsLeft <= 56 && ptr < end)
+		{
+			buf = (buf << 8) | (uint64_t)(*ptr++);
+			bitsLeft += 8;
+		}
+	};
+	refill();
+	int zeros = 0;
+	while (zeros < 24)
+	{
+		if (bitsLeft == 0) refill();
+		if (bitsLeft == 0) return 1;
+		uint64_t bit = (buf >> (bitsLeft - 1)) & 1ULL;
+		bitsLeft--;
+		if (bit) break;
+		zeros++;
+	}
+	if (zeros == 0) return 1;
+	if (bitsLeft < zeros) refill();
+	if (bitsLeft < zeros) return 1;
+	uint32_t suffix = (uint32_t)((buf >> (bitsLeft - zeros)) & ((1ULL << zeros) - 1ULL));
+	bitsLeft -= zeros;
+	return (1u << zeros) | suffix;
+}
+
+static void VMX_DecodeCompactPlaneScalar(VMX_INSTANCE* instance, VMX_SLICE_SET* s, VMX_HYBRID_PLANE* hp, int sliceIdx)
+{
+	const int blocks = (int)hp->blockCols * 2;
+	VMX_HYBRID_BLOCK_HDR* outBlocks = hp->blocks + static_cast<size_t>(sliceIdx * 2) * hp->blockCols;
+	uint32_t* acWords = hp->acWords;
+	uint32_t acWordCursor = static_cast<uint32_t>(sliceIdx) * hp->sliceAcWordStride;
+
+	// Decode DC stream
+	const BYTE* dcPtr = s->DC.StreamPos;
+	const BYTE* dcEnd = s->DC.Stream + s->DC.StreamLength;
+	uint64_t dcBuf = 0;
+	int dcLeft = 0;
+	int dcPred = 0;
+	const int dcScale = 1 << instance->DCShift;
+
+	for (int b = 0; b < blocks; b++)
+	{
+		uint32_t v = VMX_HybridReadExpGolombScalar(dcPtr, dcBuf, dcLeft, dcEnd);
+		uint32_t vm = v - 1u;
+		int32_t d = (int32_t)((vm >> 1) ^ (0u - (vm & 1u)));
+		short dc = (short)(d * dcScale + dcPred);
+		dcPred = dc;
+		outBlocks[b].dc = (int32_t)dc;
+		outBlocks[b].acWordOffset = 0;
+		outBlocks[b].maskLo = 0;
+		outBlocks[b].maskHi = 0;
+	}
+	s->DC.StreamPos = const_cast<BYTE*>(dcPtr - (dcLeft >> 3));
+
+	// Decode AC stream
+	const BYTE* acPtr = s->AC.StreamPos;
+	const BYTE* acEnd = s->AC.Stream + s->AC.StreamLength;
+	uint64_t acBuf = 0;
+	int acLeft = 0;
+
+	int totalTerms = blocks * 64;
+	int pos = 0;
+	int curBlock = 0;
+	uint64_t curMask = 0;
+	int16_t curVals[64];
+	uint32_t curCnt = 0;
+
+	auto flushBlock = [&](int blkIdx) {
+		outBlocks[blkIdx].maskLo = (uint32_t)(curMask & 0xFFFFFFFFULL);
+		outBlocks[blkIdx].maskHi = (uint32_t)(curMask >> 32);
+		if (curCnt)
+		{
+			uint32_t startWord = acWordCursor;
+			outBlocks[blkIdx].acWordOffset = startWord;
+			int16_t* dst16 = reinterpret_cast<int16_t*>(acWords + startWord);
+			memcpy(dst16, curVals, curCnt * sizeof(int16_t));
+			if (curCnt & 1u) dst16[curCnt++] = 0;
+			acWordCursor = startWord + (curCnt >> 1);
+		}
+		curMask = 0;
+		curCnt = 0;
+	};
+
+	while (pos < totalTerms)
+	{
+		while (acLeft <= 56 && acPtr < acEnd) { acBuf = (acBuf << 8) | (uint64_t)(*acPtr++); acLeft += 8; }
+		if (acLeft == 0) break;
+		uint64_t isZeroRun = (acBuf >> (acLeft - 1)) & 1ULL;
+		acLeft--;
+		if (isZeroRun)
+		{
+			uint32_t run = VMX_HybridReadExpGolombScalar(acPtr, acBuf, acLeft, acEnd);
+			int nextPos = pos + (int)run;
+			if (nextPos > totalTerms) nextPos = totalTerms;
+			while (curBlock < (nextPos >> 6))
+			{
+				flushBlock(curBlock);
+				curBlock++;
+			}
+			pos = nextPos;
+		}
+		else
+		{
+			int zeros = 1;
+			while (zeros < 24)
+			{
+				if (acLeft == 0) { while (acLeft <= 56 && acPtr < acEnd) { acBuf = (acBuf << 8) | (uint64_t)(*acPtr++); acLeft += 8; } }
+				if (acLeft == 0) break;
+				uint64_t bit = (acBuf >> (acLeft - 1)) & 1ULL;
+				acLeft--;
+				if (bit) break;
+				zeros++;
+			}
+			if (acLeft < zeros) { while (acLeft <= 56 && acPtr < acEnd) { acBuf = (acBuf << 8) | (uint64_t)(*acPtr++); acLeft += 8; } }
+			if (acLeft < zeros) break;
+			uint32_t suffix = (uint32_t)((acBuf >> (acLeft - zeros)) & ((1ULL << zeros) - 1ULL));
+			acLeft -= zeros;
+			uint32_t v = (1u << zeros) | suffix;
+			uint32_t vm = v - 1u;
+			int16_t val = static_cast<int16_t>((vm >> 1) ^ (0u - (vm & 1u)));
+			uint32_t idxInBlk = static_cast<uint32_t>(pos & 63);
+			if (idxInBlk != 0)
+			{
+				curMask |= (1ULL << idxInBlk);
+				curVals[curCnt++] = val;
+			}
+			pos++;
+			if ((pos & 63) == 0 && curBlock < blocks)
+			{
+				flushBlock(curBlock);
+				curBlock++;
+			}
+		}
+	}
+	if (curBlock < blocks && curCnt)
+	{
+		flushBlock(curBlock);
+	}
+	s->AC.StreamPos = const_cast<BYTE*>(acPtr - (acLeft >> 3));
+}
+
+VMX_API VMX_ERR VMX_GetHybridQuantParams(VMX_INSTANCE* instance, VMX_HYBRID_QUANT_PARAMS* outParams)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!outParams) return VMX_ERR_INVALID_PARAMETERS;
+	memset(outParams, 0, sizeof(*outParams));
+	for (int i = 0; i < 64; i++)
+	{
+		outParams->corr[i] = instance->EncodeMatrix[i];
+		outParams->recip[i] = instance->EncodeMatrix[i + 64];
+		outParams->scale[i] = instance->EncodeMatrix[i + 128];
+		outParams->dequant[i] = instance->DecodeMatrix[i];
+	}
+	outParams->dcShift = instance->DCShift;
+	outParams->quality = instance->Quality;
+	outParams->colorSpace = (int32_t)instance->ColorSpace;
+	outParams->alignedHeight = instance->AlignedHeight;
+	outParams->sliceCount = instance->SliceCount;
+	outParams->width = instance->Planes[0].Size.width;
+	outParams->height = instance->Planes[0].Size.height;
+	return VMX_ERR_OK;
+}
+
+VMX_API VMX_ERR VMX_GetHybridLayout(VMX_INSTANCE* instance, int planeCount, VMX_HYBRID_PLANE* outPlanes)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!outPlanes || (planeCount != 3 && planeCount != 4)) return VMX_ERR_INVALID_PARAMETERS;
+	const uint32_t blockRows = static_cast<uint32_t>(instance->AlignedHeight >> 3);
+	const uint32_t sliceCount = static_cast<uint32_t>(instance->SliceCount);
+	for (int p = 0; p < planeCount; p++)
+	{
+		const uint32_t blockCols = static_cast<uint32_t>(instance->Planes[p].Stride >> 3);
+		const uint32_t blocksPerSlice = blockCols * 2u;
+		outPlanes[p].blocks = nullptr;
+		outPlanes[p].acWords = nullptr;
+		outPlanes[p].blockCols = blockCols;
+		outPlanes[p].blockRows = blockRows;
+		outPlanes[p].sliceAcWordStride = blocksPerSlice * 32u; // worst-case 64 int16_t = 32 uint32_t per block
+		outPlanes[p].totalBlocks = blockCols * blockRows;
+		outPlanes[p].totalAcWords = sliceCount * outPlanes[p].sliceAcWordStride;
+	}
+	return VMX_ERR_OK;
+}
+
+VMX_API VMX_ERR VMX_EncodeFromCompactBlocks(VMX_INSTANCE* instance, const VMX_HYBRID_PLANE* planes, int planeCount, int interlaced)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!planes || (planeCount != 3 && planeCount != 4)) return VMX_ERR_INVALID_PARAMETERS;
+	for (int p = 0; p < planeCount; p++)
+	{
+		if (!planes[p].blocks || !planes[p].acWords) return VMX_ERR_INVALID_PARAMETERS;
+		if (planes[p].blockCols != static_cast<uint32_t>(instance->Planes[p].Stride >> 3)) return VMX_ERR_INVALID_PARAMETERS;
+		if (planes[p].blockRows != static_cast<uint32_t>(instance->AlignedHeight >> 3)) return VMX_ERR_INVALID_PARAMETERS;
+	}
+
+	VMX_ResetStream(instance);
+	VMX_ConfigureInterlaced(instance, interlaced);
+	instance->ImageFormat = (planeCount == 4) ? VMX_IMAGE_BGRA : VMX_IMAGE_BGRX;
+
+	auto encodeSlice = [&](int i) {
+		VMX_SLICE_SET* s = instance->Slices[i];
+		for (int p = 0; p < planeCount; p++)
+		{
+#if defined(AVX2)
+			if (instance->avx2)
+			{
+				VMX_EncodeCompactPlane256(instance, &instance->Planes[p], s, &planes[p], i);
+			}
+			else
+#endif
+			{
+				VMX_EncodeCompactPlaneScalar(s, &planes[p], i);
+			}
+		}
+	};
+
+	const int totalSlices = instance->SliceCount;
+	const int workers = instance->Threads < totalSlices ? instance->Threads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i++) encodeSlice(i);
+	}
+	else
+	{
+		std::atomic<int> nextSlice(0);
+		auto worker = [&]() {
+			int i;
+			while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+			{
+				encodeSlice(i);
+			}
+		};
+		for (int w = 1; w < workers; w++) instance->Tasks->tasks[w]->Push(worker);
+		worker();
+		for (int w = 1; w < workers; w++) instance->Tasks->tasks[w]->Join();
+	}
+	return VMX_ERR_OK;
+}
+
+VMX_API VMX_ERR VMX_DecodeToCompactBlocks(VMX_INSTANCE* instance, VMX_HYBRID_PLANE* planes, int planeCount)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (!planes || (planeCount != 3 && planeCount != 4)) return VMX_ERR_INVALID_PARAMETERS;
+	for (int p = 0; p < planeCount; p++)
+	{
+		if (!planes[p].blocks || !planes[p].acWords) return VMX_ERR_INVALID_PARAMETERS;
+		if (planes[p].blockCols != static_cast<uint32_t>(instance->Planes[p].Stride >> 3)) return VMX_ERR_INVALID_PARAMETERS;
+		if (planes[p].blockRows != static_cast<uint32_t>(instance->AlignedHeight >> 3)) return VMX_ERR_INVALID_PARAMETERS;
+	}
+
+	VMX_ResetStream(instance);
+	instance->ImageFormat = (planeCount == 4) ? VMX_IMAGE_BGRA : VMX_IMAGE_BGRX;
+
+	auto decodeSlices = [&](int startIdx, int count) {
+#if defined(AVX2)
+		if (instance->avx2)
+		{
+			if (count == 2)
+			{
+				VMX_SLICE_SET* sA = instance->Slices[startIdx];
+				VMX_SLICE_SET* sB = instance->Slices[startIdx + 1];
+				for (int p = 0; p < planeCount; p++)
+				{
+					VMX_DecodeCompactPlanePair256(instance, &instance->Planes[p], sA, sB, &planes[p], startIdx, startIdx + 1);
+				}
+				return;
+			}
+			VMX_SLICE_SET* s = instance->Slices[startIdx];
+			for (int p = 0; p < planeCount; p++)
+			{
+				VMX_DecodeCompactPlaneSingle256(instance, &instance->Planes[p], s, &planes[p], startIdx);
+			}
+			return;
+		}
+#endif
+		for (int i = startIdx; i < startIdx + count; i++)
+		{
+			VMX_SLICE_SET* s = instance->Slices[i];
+			for (int p = 0; p < planeCount; p++)
+			{
+				VMX_DecodeCompactPlaneScalar(instance, s, &planes[p], i);
+			}
+		}
+	};
+
+	const int totalSlices = instance->SliceCount;
+	const int workers = instance->Threads < totalSlices ? instance->Threads : totalSlices;
+	if (workers <= 1)
+	{
+		for (int i = 0; i < totalSlices; i += 2)
+		{
+			decodeSlices(i, (i + 1 < totalSlices) ? 2 : 1);
+		}
+	}
+	else
+	{
+		std::atomic<int> nextSlice(0);
+		auto worker = [&]() {
+			int i;
+			while ((i = nextSlice.fetch_add(2, std::memory_order_relaxed)) < totalSlices)
+			{
+				decodeSlices(i, (totalSlices - i) < 2 ? 1 : 2);
+			}
+		};
+		for (int w = 1; w < workers; w++) instance->Tasks->tasks[w]->Push(worker);
+		worker();
+		for (int w = 1; w < workers; w++) instance->Tasks->tasks[w]->Join();
+	}
+	return VMX_ERR_OK;
 }
