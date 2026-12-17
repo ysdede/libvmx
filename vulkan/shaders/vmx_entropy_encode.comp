@@ -9,6 +9,7 @@
  *      previous block's DC, and the first zero run, which carries the zeros left over from the
  *      earlier blocks: a scan over the chunks resolves both),
  *   2. turns the chunk sizes into bit offsets with a scan,
+ *      (both scans are parallel Hillis-Steele scans over the 256 chunks in shared memory)
  *   3. writes every chunk's codes at its offset in parallel.
  * Each plane's DC and AC streams start on a byte boundary, as the CPU flush leaves them.
  * Finally the workgroup copies the bytes its slice used to the output buffer and clears them
@@ -58,18 +59,10 @@ layout(std140, binding = 5) uniform EntropyParamsBlock {
 
 const uint WG = 256u;
 
-shared uint sHas[WG];    // chunk holds a block with a nonzero AC value
-shared uint sTail[WG];   // zeros carried out of the chunk when sHas
-shared uint sLen[WG];    // blocks in the chunk
-shared uint sDcBits[WG];
-shared uint sAcBits[WG]; // AC bits, without the first zero run of the chunk's first non-empty block
-shared uint sCarry[WG];  // zeros carried into the chunk
-shared uint sDcOff[WG];  // bit offset of the chunk in the slice's DC stream
-shared uint sAcOff[WG];
-shared uint sDcPlaneBase;
-shared uint sAcPlaneBase;
-shared uint sFinalZeros;
-shared uint sFinalOff;
+shared uint sHas[WG];    // carry scan: chunk range holds a block with a nonzero AC value
+shared uint sCarry[WG];  // carry scan: zeros carried out of the chunk range (inclusive scan)
+shared uint sDcBits[WG]; // inclusive scan of the chunks' DC bits
+shared uint sAcBits[WG]; // inclusive scan of the chunks' AC bits
 shared uint sOverflow;
 
 uint BitLen(uint x) { return (x == 0u) ? 0u : uint(findMSB(x)) + 1u; }
@@ -173,11 +166,10 @@ void main()
     const uint dcRegion = P.DcBase + s * P.DcSliceWords;
     const uint acRegion = P.AcBase + s * P.AcSliceWords;
 
-    if (t == 0u) {
-        sDcPlaneBase = 0u;
-        sAcPlaneBase = 0u;
-        sOverflow = 0u;
-    }
+    if (t == 0u) sOverflow = 0u;
+    // Bit position where the current plane starts; the same in every thread.
+    uint dcPlaneBase = 0u;
+    uint acPlaneBase = 0u;
     barrier();
 
     for (uint p = 0u; p < P.PlaneCount; p++) {
@@ -229,46 +221,46 @@ void main()
             has = true;
             zeros = 63u - last;
         }
+        // Carry scan over (has, zeros): a chunk with a nonzero AC value passes on its own tail,
+        // an empty chunk adds its 64 zeros per block to what it received. DC bits are summed in
+        // the same pass.
         sHas[t] = has ? 1u : 0u;
-        sTail[t] = zeros;
-        sLen[t] = b1 - b0;
+        sCarry[t] = has ? zeros : 64u * (b1 - b0);
         sDcBits[t] = dcBits;
         barrier();
-
-        // Zeros carried into each chunk.
-        if (t == 0u) {
-            uint c = 0u;
-            for (uint i = 0u; i < WG; i++) {
-                sCarry[i] = c;
-                c = (sHas[i] != 0u) ? sTail[i] : (c + 64u * sLen[i]);
+        for (uint d = 1u; d < WG; d <<= 1u) {
+            uint lh = 0u, lc = 0u, ld = 0u;
+            if (t >= d) { lh = sHas[t - d]; lc = sCarry[t - d]; ld = sDcBits[t - d]; }
+            barrier();
+            if (t >= d) {
+                if (sHas[t] == 0u) sCarry[t] += lc;
+                sHas[t] |= lh;
+                sDcBits[t] += ld;
             }
-            sFinalZeros = c;
+            barrier();
         }
-        barrier();
-        if (has) acBits += RunLen(sCarry[t] + 64u * emptyBefore + firstPos);
+        const uint carryIn = (t == 0u) ? 0u : sCarry[t - 1u];
+        const uint finalZeros = sCarry[WG - 1u];
+        const uint dcOff = dcPlaneBase + ((t == 0u) ? 0u : sDcBits[t - 1u]);
+        const uint dcTotal = sDcBits[WG - 1u];
+
+        if (has) acBits += RunLen(carryIn + 64u * emptyBefore + firstPos);
         sAcBits[t] = acBits;
         barrier();
 
-        // 2. Offsets.
-        if (t == 0u) {
-            uint dc = sDcPlaneBase;
-            uint ac = sAcPlaneBase;
-            for (uint i = 0u; i < WG; i++) {
-                sDcOff[i] = dc;
-                sAcOff[i] = ac;
-                dc += sDcBits[i];
-                ac += sAcBits[i];
-            }
-            sFinalOff = ac;
-            ac += RunLen(sFinalZeros);
-            sDcPlaneBase = (dc + 7u) & ~7u;
-            sAcPlaneBase = (ac + 7u) & ~7u;
+        // 2. AC offsets.
+        for (uint d = 1u; d < WG; d <<= 1u) {
+            uint la = (t >= d) ? sAcBits[t - d] : 0u;
+            barrier();
+            sAcBits[t] += la;
+            barrier();
         }
-        barrier();
+        const uint acOff = acPlaneBase + ((t == 0u) ? 0u : sAcBits[t - 1u]);
+        const uint finalOff = acPlaneBase + sAcBits[WG - 1u];
 
         // 3. Write the codes.
         if (b1 > b0) {
-            BwStart(dcRegion, P.DcSliceWords, sDcOff[t]);
+            BwStart(dcRegion, P.DcSliceWords, dcOff);
             for (uint b = b0; b < b1; b++) {
                 int prev = (b == 0u) ? 0 : Short(InHdr.Blocks[hdrBase + b - 1u].x);
                 int delta = Short(InHdr.Blocks[hdrBase + b].x) - prev;
@@ -276,8 +268,8 @@ void main()
             }
             BwEnd();
 
-            BwStart(acRegion, P.AcSliceWords, sAcOff[t]);
-            uint zr = sCarry[t];
+            BwStart(acRegion, P.AcSliceWords, acOff);
+            uint zr = carryIn;
             for (uint b = b0; b < b1; b++) {
                 uvec4 h = InHdr.Blocks[hdrBase + b];
                 uint lo = h.z & ~1u;
@@ -307,18 +299,20 @@ void main()
             }
             BwEnd();
         }
-        if (t == 0u && sFinalZeros != 0u) {
-            BwStart(acRegion, P.AcSliceWords, sFinalOff);
-            BwPutRun(sFinalZeros);
+        if (t == 0u && finalZeros != 0u) {
+            BwStart(acRegion, P.AcSliceWords, finalOff);
+            BwPutRun(finalZeros);
             BwEnd();
         }
+        dcPlaneBase = (dcPlaneBase + dcTotal + 7u) & ~7u;
+        acPlaneBase = (finalOff + ((finalZeros != 0u) ? RunLen(finalZeros) : 0u) + 7u) & ~7u;
         memoryBarrierBuffer();
         barrier();
     }
 
     // Copy the slice's bytes out and leave the work buffer clear.
-    const uint acWords = ((sAcPlaneBase >> 3u) + 3u) >> 2u;
-    const uint dcWords = ((sDcPlaneBase >> 3u) + 3u) >> 2u;
+    const uint acWords = ((acPlaneBase >> 3u) + 3u) >> 2u;
+    const uint dcWords = ((dcPlaneBase >> 3u) + 3u) >> 2u;
     const uint dcCopy = min(dcWords, P.DcSliceWords);
     const uint acCopy = min(acWords, P.AcSliceWords);
     for (uint i = t; i < dcCopy; i += WG) {
@@ -330,8 +324,8 @@ void main()
         Work.Words[acRegion + i] = 0u;
     }
     if (t == 0u) {
-        OutLen.Lens[2u * s] = sDcPlaneBase >> 3u;
-        OutLen.Lens[2u * s + 1u] = sAcPlaneBase >> 3u;
+        OutLen.Lens[2u * s] = dcPlaneBase >> 3u;
+        OutLen.Lens[2u * s + 1u] = acPlaneBase >> 3u;
         if (sOverflow != 0u) OutLen.Lens[2u * P.SliceCount] = 1u;
     }
 }
