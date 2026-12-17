@@ -539,9 +539,13 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 
 #define CHECKBUFF_SAVE(checkNumBytes) \
 { \
-	/* subtraction-based remaining-bytes check — the old \
-	   `(b + n) > maxB` formed an out-of-range pointer (UB). maxB >= b always. */ \
-	if ((size_t)(maxB - b) < (size_t)(checkNumBytes)) return 0; \
+	/* Compare the bytes that are left, never form b + n: the old `(b + n) > maxB` \
+	   built an out-of-range pointer. Also refuse n < 4: the slice loops pass len + 4, \
+	   so anything under 4 is a negative or wrapped slice length, and letting it through \
+	   hands memcpy (size_t)(negative). maxB >= b holds because maxLen <= 0 is refused. */ \
+	const long long _remaining = (long long)(maxB - b); \
+	const long long _need = (long long)(checkNumBytes); \
+	if (_need < 4 || _need > _remaining) return 0; \
 } 
 
 inline void VMX_ConfigureInterlaced(VMX_INSTANCE* instance, int interlaced) {

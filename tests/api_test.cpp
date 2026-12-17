@@ -703,6 +703,31 @@ static void test_bgrx_alpha_and_misc() {
     VMX_Destroy(inst);
 }
 
+// A slice whose stream position sits before its start (a corrupted or wrapped length) must make
+// VMX_SaveTo fail with 0. The serial copy loops check len + 4 bytes; with len == -4 that is 0, so
+// a check of the remaining bytes alone passes and memcpy is handed (size_t)-4.
+static void test_save_rejects_negative_slice_len() {
+    VMX_SIZE sz = {64, 64};
+    VMX_INSTANCE* inst = VMX_Create(sz, VMX_PROFILE_HQ, VMX_COLORSPACE_BT709);
+    expect(inst != nullptr, "negative slice len: create");
+    if (!inst) return;
+    std::vector<BYTE> px(64 * 64 * 4 + 64);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = static_cast<BYTE>(i * 7);
+    std::vector<BYTE> wire(1 << 20);
+    for (int plane = 0; plane < 2; ++plane) {
+        for (int back : {4, 8}) {
+            expect(VMX_EncodeBGRA(inst, px.data(), 64 * 4, 0) == VMX_ERR_OK, "negative slice len: encode");
+            VMX_SLICE_DATA& d = plane ? inst->Slices[0]->AC : inst->Slices[0]->DC;
+            BYTE* saved = d.StreamPos;
+            d.StreamPos = d.Stream - back;
+            int n = VMX_SaveTo(inst, wire.data(), static_cast<int>(wire.size()));
+            d.StreamPos = saved;
+            expect(n == 0, plane ? "negative AC slice len refused" : "negative DC slice len refused");
+        }
+    }
+    VMX_Destroy(inst);
+}
+
 int main() {
     test_create_and_param_checks();
     test_roundtrip_matrix();
@@ -713,6 +738,7 @@ int main() {
     test_bgrx_to_uyvy();
     test_psnr();
     test_save_load_contract();
+    test_save_rejects_negative_slice_len();
     test_bgrx_alpha_and_misc();
     if (g_fails == 0) {
         std::printf("api: all %d tests passed\n", g_tests);
