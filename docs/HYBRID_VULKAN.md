@@ -32,6 +32,8 @@ Existing CPU-only callers (`VMX_Create`, `VMX_EncodeBGRA`, `VMX_DecodeBGRA`, `VM
 
 If the shader reports an overflow, the wrapper re-encodes the frame on the CPU entropy path, so the result is always a valid frame. `VMX_VulkanSetGpuEntropy(ctx, false)` turns the GPU entropy pass off; `VMX_VulkanTiming::gpuEntropy` says which path encoded a frame.
 
+The entropy shader needs 256 invocations per workgroup and 5 storage buffers, both above the Vulkan guaranteed minimums. On a device without them, or whose driver rejects the pipeline, the wrapper uses the CPU entropy path and `VMX_VulkanGetGpuEntropy` returns false.
+
 > **Adaptive bitrate note:** `VMX_SaveTo` updates `instance->Quality` after each frame to track the profile's target bitrate. Always synchronize `VMX_GetQuality` / `VMX_SetQuality` (and re-fetch `VMX_GetHybridQuantParams` when `qp.quality` changes) so the GPU quantization matrix matches the quality written into the VMX1 frame header.
 
 ### Hybrid Decode (VMX1 bitstream → GPU texture/buffer)
