@@ -6,6 +6,9 @@ Each variant is a git ref and a kind:
   hybrid         the CPU codec, plus tests/vulkan_e2e_bench.cpp from that ref
   hybrid-cpuent  the same e2e bench with --cpu-entropy (the CPU fallback of the GPU entropy path)
 
+The CPU bench also measures the 10-bit formats P216 and PA16 (CPU codec only: the hybrid Vulkan path
+has no 16-bit input), reported in their own tables and correctness block.
+
 Every ref gets a detached worktree and a build under --work; both are removed at the end
 unless --keep is given. Nothing in the checkout is changed. Passes run the variants in
 alternating order so that changes in machine load hit all of them.
@@ -392,6 +395,21 @@ def write_report(a, variants, results, load_log, failures, raw=None):
                 if k not in keys:
                     keys.append(k)
 
+    # 10-bit (P216, PA16): CPU codec only, own key list; empty for raw output that predates the 10-bit table.
+    cpu10_t = {}
+    for n in cpu_names:
+        tbls = []
+        for v in variants:
+            if cpu_of[v["name"]] == n:
+                tbls += [table(tables(t), "10-bit CPU codec") for t in results.get((v["name"], "cpu"), [])]
+        cpu10_t[n] = [x for x in tbls if x]
+    keys10 = []
+    for tbls in cpu10_t.values():
+        for tb in tbls:
+            for k in tb:
+                if k not in keys10:
+                    keys10.append(k)
+
     device = ""
     for texts in results.values():
         for t in texts:
@@ -441,6 +459,29 @@ def write_report(a, variants, results, load_log, failures, raw=None):
                 rp &= t[k][7] == "yes"
         ok &= sb and so and rp
         L.append(f"| {n} | {'yes' if sb else 'NO'} | {'yes' if so else 'NO'} | {'yes' if rp else 'NO'} |")
+    if keys10:
+        # Bitstreams are compared with the first variant. The decoded 16-bit frame is compared with the second
+        # variant (the first one after the baseline), because the 16-bit IDCT rounding fix is the one approved
+        # change of 16-bit decoded output (docs/optimization-log.md); the baseline's own difference is reported, not failed.
+        ref16 = cpu_names[1] if len(cpu_names) > 1 else base
+        L.append(f"\n10-bit (P216, PA16) CPU codec: bitstream against `{base}`, decoded frame against `{ref16}`:\n")
+        L.append("| Variant | Same bitstream | Same decoded frame | Repeatable |")
+        L.append("|---|---|---|---|")
+        for n in cpu_names:
+            sb = so = rp = True
+            for p, tb in enumerate(cpu10_t[n]):
+                bt = cpu10_t[base][p] if p < len(cpu10_t[base]) else {}
+                rt = cpu10_t[ref16][p] if p < len(cpu10_t[ref16]) else {}
+                for k in keys10:
+                    if k not in tb or k not in bt or k not in rt:
+                        sb = so = False
+                        continue
+                    sb &= tb[k][5] == bt[k][5]
+                    so &= tb[k][6] == rt[k][6]
+                    rp &= tb[k][7] == "yes"
+            expected_diff = n == base and base != ref16
+            ok &= sb and rp and (so or expected_diff)
+            L.append(f"| {n} | {'yes' if sb else 'NO'} | {'yes' if so else ('differs (approved 16-bit IDCT rounding fix)' if expected_diff else 'NO')} | {'yes' if rp else 'NO'} |")
     L.append("\nvmx_vulkan_hybrid_test of each hybrid commit (run once):\n")
     for v in hyb:
         for t in results.get((v["name"], "test"), []):
@@ -460,16 +501,17 @@ def write_report(a, variants, results, load_log, failures, raw=None):
     if failures:
         L.append("\nFailed runs: " + "; ".join(failures))
 
-    def matrix(title, note, cols, ratio=True):
-        """cols: list of (header, function(key) -> (value, flagged))."""
+    def matrix(title, note, cols, ratio=True, rows=None, show_fastest=None):
+        """cols: list of (header, function(key) -> (value, flagged)); rows: keys to list (default: the 8-bit keys)."""
+        fast = ratio if show_fastest is None else show_fastest
         L.append(f"\n## {title}\n")
         if note:
             L.append(note + "\n")
-        L.append("| Size | Content | Fmt | " + " | ".join(h for h, _ in cols) + (" | Fastest mode of the newest commit |" if ratio else " |"))
-        L.append("|---|---|---|" + "---:|" * len(cols) + ("---|" if ratio else ""))
+        L.append("| Size | Content | Fmt | " + " | ".join(h for h, _ in cols) + (" | Fastest mode of the newest commit |" if fast else " |"))
+        L.append("|---|---|---|" + "---:|" * len(cols) + ("---|" if fast else ""))
         sums = [0.0] * len(cols)
         have = [True] * len(cols)
-        for k in keys:
+        for k in (keys if rows is None else rows):
             cells, vals = [], []
             for i, (_, f) in enumerate(cols):
                 val, flag = f(k)
@@ -480,13 +522,13 @@ def write_report(a, variants, results, load_log, failures, raw=None):
                     if cols[i][0] in latest_cols:
                         vals.append((val, cols[i][0]))
                 cells.append(fmt(val) + ("*" if flag else ""))
-            fastest = (" | " + min(vals)[1]) if ratio and vals else ""
+            fastest = (" | " + min(vals)[1]) if fast and vals else ""
             L.append(f"| {k[0]} | {k[1]} | {k[2]} | " + " | ".join(cells) + fastest + " |")
-        L.append("| **Sum** | | | " + " | ".join(f"**{s:.2f}**" if h else "-" for s, h in zip(sums, have)) + (" | |" if ratio else " |"))
+        L.append("| **Sum** | | | " + " | ".join(f"**{s:.2f}**" if h else "-" for s, h in zip(sums, have)) + (" | |" if fast else " |"))
         ref = sums[0] if have[0] else None
         if ratio and ref:
             L.append("| **vs first column** | | | " + " | ".join(
-                f"{ref / s:.2f}x" if h and s > 0 else "-" for s, h in zip(sums, have)) + " | |")
+                f"{ref / s:.2f}x" if h and s > 0 else "-" for s, h in zip(sums, have)) + (" | |" if fast else " |"))
 
     cpu_col = lambda n, c: (lambda k: agg(cpu_t[n], k, c))
     e2e_col = lambda tbl, n, c: (lambda k: agg(tbl[n], k, c))
@@ -540,6 +582,18 @@ def write_report(a, variants, results, load_log, failures, raw=None):
                    [(f"{v['name']} DCT", e2e_col(gts_t, v["name"], 0)) for v in gv] +
                    [(f"{v['name']} entropy", e2e_col(gts_t, v["name"], 1)) for v in gv] +
                    [(f"{v['name']} IDCT", e2e_col(gts_t, v["name"], 2)) for v in gv], ratio=False)
+
+    if keys10:
+        note10 = ("CPU codec only: the hybrid Vulkan path has no 16-bit input. Frames are the four contents converted to BT.709 4:2:2 "
+                  "at 10-bit precision and stored in the top 10 bits of 16-bit words (P216: Y + UV, 4 bytes per pixel; PA16 adds an alpha plane, "
+                  "6 bytes per pixel); every content except graphics carries 2 bits of dither. Encode = encode + SaveTo, decode = LoadFrom + decode.")
+        matrix("10-bit encode, P216 and PA16: wall ms per frame", note10,
+               [(f"{n} CPU", (lambda n: lambda k: agg(cpu10_t[n], k, 1))(n)) for n in cpu_names], rows=keys10, show_fastest=False)
+        matrix("10-bit decode, P216 and PA16: wall ms per frame", "",
+               [(f"{n} CPU", (lambda n: lambda k: agg(cpu10_t[n], k, 3))(n)) for n in cpu_names], rows=keys10, show_fastest=False)
+        matrix("10-bit encode and decode, process CPU time ms per frame (all threads)", "",
+               [(f"{cpu_names[-1]} encode", lambda k: agg(cpu10_t[cpu_names[-1]], k, 2)),
+                (f"{cpu_names[-1]} decode", lambda k: agg(cpu10_t[cpu_names[-1]], k, 4))], ratio=False, rows=keys10)
 
     L.append("\n## Calibration\n")
     L.append("The CPU bench against the CPU columns of the e2e bench built from the same commit "
