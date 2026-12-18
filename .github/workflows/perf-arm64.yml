@@ -4,48 +4,54 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: "Base ref to compare against"
+        description: "unused"
         default: "master"
 
 permissions:
   contents: read
 
 jobs:
-  cpu:
+  flags:
     runs-on: ubuntu-24.04-arm
     env:
       CC: clang
       CXX: clang++
-      BASE: ${{ inputs.base }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: NV12 encode bench
+      - name: Build variants
         run: |
-          lscpu | grep -E "Model name|^CPU\(s\)" || true
-          git worktree add ../base "$BASE"
-          cp tools/perf_matrix/nv12_bench.cpp tools/perf_matrix/CMakeLists.txt ../base/tools/perf_matrix/ 2>/dev/null || (mkdir -p ../base/tools/perf_matrix && cp tools/perf_matrix/nv12_bench.cpp tools/perf_matrix/CMakeLists.txt tools/perf_matrix/cpu_bench.cpp ../base/tools/perf_matrix/)
-          for v in base head; do
-            src="$PWD/src"; [ $v = base ] && src="$(cd ../base && pwd)/src"
-            cmake -S tools/perf_matrix -B build-$v -DVMX_SRC="$src" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g -fno-omit-frame-pointer" > /dev/null
-            cmake --build build-$v --parallel --target vmx_nv12_bench > /dev/null
-          done
-          echo "| ver | fmt | content | size | T | mode | median ms | min ms | q | size | hash |"
-          for args in "--content natural --rc" "--content natural" "--content camera --rc" "--content clean --rc" "--content natural --rc --fmt nv21" "--content natural --rc --fmt uyvy" "--content natural --rc --fmt bgra" "--content natural --rc --threads 4" "--content natural --rc --4k --threads 4"; do
-            for pass in 1 2; do
-              for v in base head; do echo -n "| $v "; build-$v/vmx_nv12_bench --iters 60 $args; done
+          clang++ --version | head -1
+          PD=$(ls /usr/bin/llvm-profdata* /usr/lib/llvm-*/bin/llvm-profdata 2>/dev/null | head -1); echo "profdata=$PD"
+          b() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" -DCMAKE_EXE_LINKER_FLAGS="$3" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null; }
+          b o3 ""
+          b o2 "-O2"
+          b v82 "-march=armv8.2-a+dotprod+fp16"
+          b n2 "-mcpu=neoverse-n2"
+          b a78 "-mcpu=cortex-a78"
+          b lto "-flto=full" "-flto=full -fuse-ld=lld"
+          b gen "-fprofile-instr-generate" "-fprofile-instr-generate"
+          for c in natural camera clean; do LLVM_PROFILE_FILE=$PWD/p-$c.profraw bld-gen/vmx_nv12_bench --iters 30 --content $c --rc > /dev/null; done
+          LLVM_PROFILE_FILE=$PWD/p-t4.profraw bld-gen/vmx_nv12_bench --iters 30 --content natural --rc --threads 4 > /dev/null
+          $PD merge -o vmx.profdata p-*.profraw
+          b pgo "-fprofile-instr-use=$PWD/vmx.profdata -Wno-profile-instr-unprofiled"
+          b pgo82 "-march=armv8.2-a+dotprod+fp16 -fprofile-instr-use=$PWD/vmx.profdata -Wno-profile-instr-unprofiled"
+          b pgolto "-flto=full -fprofile-instr-use=$PWD/vmx.profdata -Wno-profile-instr-unprofiled" "-flto=full -fuse-ld=lld"
+          ls -d bld-*
+      - name: Measure
+        run: |
+          V="o3 o2 v82 n2 a78 lto pgo pgo82 pgolto"
+          for args in "--content natural --rc" "--content camera --rc" "--content clean --rc" "--content natural" "--content natural --rc --threads 4"; do
+            echo "### $args"
+            for pass in 1 2 3; do
+              for v in $V; do echo -n "| $v "; bld-$v/vmx_nv12_bench --iters 60 $args; done
             done
           done
-      - name: Profile head
+      - name: Profile split
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for args in "--content natural --rc" "--content natural"; do
-            echo "### head $args"
-            sudo perf record -q -F 4000 -o p.data build-head/vmx_nv12_bench --iters 150 $args > /dev/null
-            sudo perf report -i p.data --stdio --no-children --sort symbol --percent-limit 0.5 2> /dev/null | grep -v "^#" | grep -v "^$" | head -30
-          done
-          echo "### head annotate encode loop (natural rc)"
-          sudo perf record -q -F 4000 -o p.data build-head/vmx_nv12_bench --iters 150 --content natural --rc > /dev/null
-          sudo perf annotate -i p.data --stdio -s VMX_EncodePlaneInternal128 2> /dev/null | grep -E "^\s+[0-9]+\.[0-9]+" | sort -rn | head -60
+          cmake -S tools/perf_matrix -B bld-prof -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g -fno-omit-frame-pointer" > /dev/null && cmake --build bld-prof --parallel --target vmx_nv12_bench > /dev/null
+          sudo perf record -q -F 8000 -o p.data bld-prof/vmx_nv12_bench --iters 200 --content camera --rc > /dev/null
+          sudo perf report -i p.data --stdio --no-children --sort symbol --percent-limit 0.3 2> /dev/null | grep -v "^#" | grep -v "^$" | head -20
+          echo "### source-line split"
+          sudo perf report -i p.data --stdio --no-children --sort srcline --percent-limit 0.4 2> /dev/null | grep -v "^#" | grep -v "^$" | head -80
