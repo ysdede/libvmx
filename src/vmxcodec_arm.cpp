@@ -481,6 +481,9 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 #endif
 }
 
+#ifndef VMX_EXP_STOREALL
+#define VMX_EXP_STOREALL 0
+#endif
 // One (zero run, value) pair in a single write.
 #define EncodeRunValue(data, v) { \
 	zeroLut = GolombZeroCodeLut[nz]; \
@@ -621,12 +624,46 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 
 	for (int y = 0; y < height; y += 8)
 	{
+#define VMX_P8_FDCT(p, o) { \
+			if (!fdctMatrix.scaleIsShift) \
+			{ \
+				if (DupRows) VMX_FdctDup<false>(p, stride, matrix, &o##0, &o##1, &o##2, &o##3, &o##4, &o##5, &o##6, &o##7); \
+				else VMX_FdctQuantZig8<false>(p, stride, matrix, addVal, &o##0, &o##1, &o##2, &o##3, &o##4, &o##5, &o##6, &o##7); \
+			} \
+			else if (DupRows) VMX_FdctDup<true>(p, stride, matrix, &o##0, &o##1, &o##2, &o##3, &o##4, &o##5, &o##6, &o##7); \
+			else VMX_FdctQuantZig8<true>(p, stride, matrix, addVal, &o##0, &o##1, &o##2, &o##3, &o##4, &o##5, &o##6, &o##7); }
+#if VMX_EXP_NOFLAT
+#define VMX_P8_KEY(p) (-1)
+#else
+#define VMX_P8_KEY(p) VMX_FlatBlockKey8<DupRows ? 4 : 8>(p, stride)
+#endif
+#if VMX_EXP_PIPE
+		__m128i b0, b1, b2, b3, b4, b5, b6, b7;
+		int nkey = VMX_P8_KEY(src);
+		bool nhave = false;
+		if (!(nkey >= 0 && nkey == flatKey)) { VMX_P8_FDCT(src, b); nhave = true; }
+#endif
 		for (int x = 0; x < stride; x += 8)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
+#if !VMX_EXP_NOPF
 			if ((x & 63) == 0) VMX_PrefetchRows<DupRows ? 4 : 8>(src, stride);
-			const int key = VMX_FlatBlockKey8<DupRows ? 4 : 8>(src, stride);
+#endif
+#if VMX_EXP_PIPE
+			const int key = nkey;
+			const bool have = nhave;
+			a0 = b0; a1 = b1; a2 = b2; a3 = b3; a4 = b4; a5 = b5; a6 = b6; a7 = b7;
 			src += 8;
+			nhave = false;
+			if (x + 8 < stride)
+			{
+				nkey = VMX_P8_KEY(src);
+				if (!(nkey >= 0 && nkey == flatKey)) { VMX_P8_FDCT(src, b); nhave = true; }
+			}
+#else
+			const int key = VMX_P8_KEY(src);
+			src += 8;
+#endif
 			if (key >= 0 && key == flatKey)
 			{
 				EncodeDC(dataDC, (flatDc - dcPred));
@@ -635,13 +672,10 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				numZeros += 64;
 				continue;
 			}
-			if (!fdctMatrix.scaleIsShift)
-			{
-				if (DupRows) VMX_FdctDup<false>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-				else VMX_FdctQuantZig8<false>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			}
-			else if (DupRows) VMX_FdctDup<true>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			else VMX_FdctQuantZig8<true>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+#if VMX_EXP_PIPE
+			if (!have)
+#endif
+			VMX_P8_FDCT(src - 8, a);
 
 			dc = _mm_extract_epi16(a0, 0);
 			dc += dcround;
@@ -650,8 +684,20 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			mIndex = VMX_AcMask(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 				vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 
+#if VMX_EXP_DCBL
+			{
+				const short dv = dc - dcPred;
+				const uint32_t in = (uint32_t)(uint16_t)(Get2MagSign(dv) + 1);
+				const int len = dv ? 63 - 2 * (int)__lzcnt(in) : 2;
+				const buffer_t code = dv ? (buffer_t)in : 3;
+				dataDC.BitsLeft -= len;
+				dataDC.Temp |= code << (dataDC.BitsLeft & 63);
+				EmitBitsMax(dataDC);
+			}
+#else
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
+#endif
 			dcPred = dc;
 
 			if (mIndex == 0)
@@ -668,7 +714,7 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			Get2MagSignPlusOneV(a0);
 			_mm_store_si128((__m128i*) & TempBlock[0], a0);
 
-			if ((mIndex & 0x00000000FFFFFF00)) {
+			if (VMX_EXP_STOREALL || (mIndex & 0x00000000FFFFFF00)) {
 				Get2MagSignPlusOneV(a1);
 				Get2MagSignPlusOneV(a2);
 				Get2MagSignPlusOneV(a3);
@@ -676,7 +722,7 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				_mm_store_si128((__m128i*) & TempBlock[16], a2);
 				_mm_store_si128((__m128i*) & TempBlock[24], a3);
 			}
-			if ((mIndex & 0xFFFFFFFF00000000)) {
+			if (VMX_EXP_STOREALL || (mIndex & 0xFFFFFFFF00000000)) {
 				Get2MagSignPlusOneV(a4);
 				Get2MagSignPlusOneV(a5);
 				Get2MagSignPlusOneV(a6);
@@ -701,6 +747,41 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			mIndex <<= nz;
 			mIndex <<= 1;
 			EmitBitsAC(dataAC);
+#if VMX_EXP_PAIR
+			while (mIndex)
+			{
+				nz = __lzcnt64(mIndex);
+				pos += nz;
+				const GolombZeroCodeLookup z1 = GolombZeroCodeLut[nz];
+				const uint32_t v1 = (uint16_t)pos[0];
+				const int l1v = 63 - 2 * (int)__lzcnt(v1);
+				const int len1 = z1.length + l1v;
+				const uint64_t c1 = ((uint64_t)z1.value << l1v) | v1;
+				pos++;
+				mIndex <<= nz + 1;
+				if (mIndex)
+				{
+					uint64_t nz2 = __lzcnt64(mIndex);
+					const GolombZeroCodeLookup z2 = GolombZeroCodeLut[nz2];
+					const uint32_t v2 = (uint16_t)pos[nz2];
+					const int l2v = 63 - 2 * (int)__lzcnt(v2);
+					const int len2 = z2.length + l2v;
+					if (len1 + len2 <= 56)
+					{
+						const uint64_t c2 = ((uint64_t)z2.value << l2v) | v2;
+						pos += nz2 + 1;
+						mIndex <<= nz2 + 1;
+						dataAC.BitsLeft -= len1 + len2;
+						dataAC.Temp |= ((c1 << len2) | c2) << (dataAC.BitsLeft & 63);
+						EmitBitsAC(dataAC);
+						continue;
+					}
+				}
+				dataAC.BitsLeft -= len1;
+				dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
+				EmitBitsAC(dataAC);
+			}
+#else
 			while (mIndex)
 			{
 				nz = __lzcnt64(mIndex);
@@ -710,6 +791,7 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				mIndex <<= nz + 1;
 				EmitBitsAC(dataAC);
 			}
+#endif
 			numZeros = end - pos;
 
 		}
