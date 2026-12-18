@@ -2403,95 +2403,64 @@ static inline __m128i VMX_ConvertRGBVecUV(__m128i m1, __m128i m2, __m128i mulVec
 	return _mm_srai_epi16(m1, 8);
 }
 
-//Convert 8 16Bit pixels into 8 16Bit U or V values
-static inline __m128i VMX_ConvertRGBVec(__m128i r, __m128i g, __m128i b, short mulR, short mulG, short mulB, short add)
+// Native NEON BGRA -> planar 4:2:2 + A, bit-exact with VMX_ConvertBGRABlock in vmxcodec_x86.cpp.
+// vld4 splits B, G, R and A. Each 16-bit step keeps the SSE semantics: _mm_mullo_epi16 wraps
+// (vmulq), _mm_adds_epi16/_epu16 saturate (vqaddq), _mm_hadd_epi16 is vpaddq, and the Y green
+// term is the 32-bit product saturated to 0..65535 as _mm_packus_epi32 does (vqmovun_s32).
+static inline uint16x8_t VMX_ConvertY8(uint16x8_t r, uint16x8_t g, uint16x8_t b, uint16x8_t cR, int16x8_t cG, uint16x8_t cB)
 {
-	__m128i y = _mm_mullo_epi16(r, _mm_set1_epi16(mulR));
-	__m128i tmp = _mm_mullo_epi16(g, _mm_set1_epi16(mulG));
-	y = _mm_adds_epi16(y, tmp);
-	tmp = _mm_mullo_epi16(b, _mm_set1_epi16(mulB));
-	y = _mm_adds_epi16(y, tmp);
-	y = _mm_adds_epi16(y, _mm_set1_epi16(128));
-	y = _mm_srai_epi16(y, 8);
-	y = _mm_adds_epi16(y, _mm_set1_epi16(add));
-	return y;
+	int16x8_t gs = vreinterpretq_s16_u16(g);
+	uint16x8_t tg = vqmovun_high_s32(vqmovun_s32(vmull_s16(vget_low_s16(gs), vget_low_s16(cG))), vmull_high_s16(gs, cG));
+	uint16x8_t y = vqaddq_u16(vmulq_u16(r, cR), tg);
+	y = vqaddq_u16(y, vmulq_u16(b, cB));
+	y = vqaddq_u16(y, vdupq_n_u16(128));
+	y = vshrq_n_u16(y, 8);
+	return vqaddq_u16(y, vdupq_n_u16(16));
 }
-//Same as above, except that the G channel result can be > 32767, so we need to upscale to 32bit for all calculations
-//as there is no _mm_mullo_ for unsigned 16bit.
-static inline __m128i VMX_ConvertRGBVecU(__m128i r, __m128i g, __m128i b, short mulR, short mulG, short mulB, short add)
+
+static inline int16x8_t VMX_ConvertUV8(int16x8_t r, int16x8_t g, int16x8_t b, int16x8_t cR, int16x8_t cG, int16x8_t cB)
 {
-	__m128i y = _mm_mullo_epi16(r, _mm_set1_epi16(mulR));
-
-	//Convert G to 32bit
-	__m128i tmp = _mm_cvtepu16_epi32(g);
-	tmp = _mm_mullo_epi32(tmp, _mm_set1_epi32(mulG));
-	__m128i tmp2 = _mm_srli_si128(g, 8);
-	tmp2 = _mm_cvtepi16_epi32(tmp2);
-	tmp2 = _mm_mullo_epi32(tmp2, _mm_set1_epi32(mulG));
-	tmp = _mm_packus_epi32(tmp, tmp2);
-	y = _mm_adds_epu16(y, tmp);
-
-	tmp = _mm_mullo_epi16(b, _mm_set1_epi16(mulB));
-	y = _mm_adds_epu16(y, tmp);
-
-	y = _mm_adds_epu16(y, _mm_set1_epi16(128));
-	y = _mm_srli_epi16(y, 8);
-	y = _mm_adds_epu16(y, _mm_set1_epi16(add));
-	return y;
+	int16x8_t c = vqaddq_s16(vmulq_s16(r, cR), vmulq_s16(g, cG));
+	c = vqaddq_s16(c, vmulq_s16(b, cB));
+	c = vqaddq_s16(c, vdupq_n_s16(128));
+	c = vshrq_n_s16(c, 8);
+	return vqaddq_s16(c, vdupq_n_s16(128));
 }
-//Create 16BPP single channel vector from 8BPP source, I.E R0R0R0R0R0R0R0R0
-static inline __m128i VMX_CreateRGBVec(__m128i m1, __m128i m2, char pos)
+
+// The table as vectors, built once per call: the converters write through BYTE pointers,
+// which may alias the table, so passing ShortRGB values would reload it every block.
+struct VMX_RgbToYuvConst
 {
-	__m128i r = _mm_shuffle_epi8(m1, _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, pos + 12, -1, pos + 8, -1, pos + 4, -1, pos));
-	__m128i tmp = _mm_shuffle_epi8(m2, _mm_set_epi8(-1, pos + 12, -1, pos + 8, -1, pos + 4, -1, pos, -1, -1, -1, -1, -1, -1, -1, -1));
-	r = _mm_or_si128(r, tmp);
-	return r;
-}
+	uint16x8_t yR, yB;
+	int16x8_t yG, uR, uG, uB, vR, vG, vB;
+	explicit VMX_RgbToYuvConst(const ShortRGB* t)
+		: yR(vdupq_n_u16(static_cast<uint16_t>(t[0].R))), yB(vdupq_n_u16(static_cast<uint16_t>(t[0].B))), yG(vdupq_n_s16(t[0].G)),
+		  uR(vdupq_n_s16(t[1].R)), uG(vdupq_n_s16(t[1].G)), uB(vdupq_n_s16(t[1].B)),
+		  vR(vdupq_n_s16(t[2].R)), vG(vdupq_n_s16(t[2].G)), vB(vdupq_n_s16(t[2].B)) {}
+};
+
 //Converts a line of 16 pixels into the planar outputs in the following layout: YYYYYYYYYYYYYYYY,UUUUUUUU,VVVVVVVV,AAAAAAAAAAAAAAAA
-static inline void VMX_ConvertBGRABlock(__m128i* mInput, BYTE* pY, BYTE* pU, BYTE* pV, BYTE* pA, ShortRGB cY, ShortRGB cU, ShortRGB cV)
+static inline void VMX_ConvertBGRABlock(const BYTE* mInput, BYTE* pY, BYTE* pU, BYTE* pV, BYTE* pA, const VMX_RgbToYuvConst& k)
 {
-	//Input = BGRA,BGRA,BGRA,BGRA x 4
-	__m128i m1 = _mm_loadu_si128(mInput);
-	mInput++;
-	__m128i m2 = _mm_loadu_si128(mInput);
-	mInput++;
-	__m128i m3 = _mm_loadu_si128(mInput);
-	mInput++;
-	__m128i m4 = _mm_loadu_si128(mInput);
+	const uint8x16x4_t px = vld4q_u8(mInput);
+	const uint16x8_t b1 = vmovl_u8(vget_low_u8(px.val[0])), b2 = vmovl_high_u8(px.val[0]);
+	const uint16x8_t g1 = vmovl_u8(vget_low_u8(px.val[1])), g2 = vmovl_high_u8(px.val[1]);
+	const uint16x8_t r1 = vmovl_u8(vget_low_u8(px.val[2])), r2 = vmovl_high_u8(px.val[2]);
 
-	__m128i a1 = VMX_CreateRGBVec(m1, m2, 3);
-	__m128i r1 = VMX_CreateRGBVec(m1, m2, 2);
-	__m128i g1 = VMX_CreateRGBVec(m1, m2, 1);
-	__m128i b1 = VMX_CreateRGBVec(m1, m2, 0);
+	const uint16x8_t y1 = VMX_ConvertY8(r1, g1, b1, k.yR, k.yG, k.yB);
+	const uint16x8_t y2 = VMX_ConvertY8(r2, g2, b2, k.yR, k.yG, k.yB);
 
-	__m128i a2 = VMX_CreateRGBVec(m3, m4, 3);
-	__m128i r2 = VMX_CreateRGBVec(m3, m4, 2);
-	__m128i g2 = VMX_CreateRGBVec(m3, m4, 1);
-	__m128i b2 = VMX_CreateRGBVec(m3, m4, 0);
+	const int16x8_t sr1 = vreinterpretq_s16_u16(r1), sg1 = vreinterpretq_s16_u16(g1), sb1 = vreinterpretq_s16_u16(b1);
+	const int16x8_t sr2 = vreinterpretq_s16_u16(r2), sg2 = vreinterpretq_s16_u16(g2), sb2 = vreinterpretq_s16_u16(b2);
+	int16x8_t u = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, k.uR, k.uG, k.uB), VMX_ConvertUV8(sr2, sg2, sb2, k.uR, k.uG, k.uB));
+	int16x8_t v = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, k.vR, k.vG, k.vB), VMX_ConvertUV8(sr2, sg2, sb2, k.vR, k.vG, k.vB));
+	u = vshrq_n_s16(u, 1);
+	v = vshrq_n_s16(v, 1);
 
-	__m128i y1 = VMX_ConvertRGBVecU(r1, g1, b1, cY.R, cY.G, cY.B, 16);
-	__m128i u1 = VMX_ConvertRGBVec(r1, g1, b1, cU.R, cU.G, cU.B, 128);
-	__m128i v1 = VMX_ConvertRGBVec(r1, g1, b1, cV.R, cV.G, cV.B, 128);
-
-	__m128i y2 = VMX_ConvertRGBVecU(r2, g2, b2, cY.R, cY.G, cY.B, 16);
-	__m128i u2 = VMX_ConvertRGBVec(r2, g2, b2, cU.R, cU.G, cU.B, 128);
-	__m128i v2 = VMX_ConvertRGBVec(r2, g2, b2, cV.R, cV.G, cV.B, 128);
-
-	u1 = _mm_hadd_epi16(u1, u2);
-	u1 = _mm_srai_epi16(u1, 1);
-
-	v1 = _mm_hadd_epi16(v1, v2);
-	v1 = _mm_srai_epi16(v1, 1);
-
-	y1 = _mm_packus_epi16(y1, y2);
-	u1 = _mm_packus_epi16(u1, u1);
-	v1 = _mm_packus_epi16(v1, v1);
-	a1 = _mm_packus_epi16(a1, a2);
-
-	_mm_storeu_si128((__m128i*) & pY[0], y1);
-	_mm_storel_epi64((__m128i*) & pU[0], u1);
-	_mm_storel_epi64((__m128i*) & pV[0], v1);
-	_mm_storeu_si128((__m128i*) & pA[0], a1);
+	vst1q_u8(pY, vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(y1)), vreinterpretq_s16_u16(y2)));
+	vst1_u8(pU, vqmovun_s16(u));
+	vst1_u8(pV, vqmovun_s16(v));
+	vst1q_u8(pA, px.val[3]);
 }
 
 //Converts a line of 16 pixels into UYVY output
@@ -2682,6 +2651,7 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	const int height = sz.height;
 	const int fullPixels = width & ~15;
 	const int rem = width - fullPixels;
+	const VMX_RgbToYuvConst k(colorTables);
 
 	for (int y = 0; y < height; y++)
 	{
@@ -2695,17 +2665,14 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 		alignas(16) BYTE dummyA[16] = {};
 
 		for (int x = 0; x < fullPixels; x += 16)
-			VMX_ConvertBGRABlock(reinterpret_cast<__m128i*>(s + x * 4),
-			                     pY + x, pU + (x >> 1), pV + (x >> 1), pA ? pA + x : dummyA,
-			                     colorTables[0], colorTables[1], colorTables[2]);
+			VMX_ConvertBGRABlock(s + x * 4, pY + x, pU + (x >> 1), pV + (x >> 1), pA ? pA + x : dummyA, k);
 
 		if (rem > 0)
 		{
 			alignas(16) BYTE tailIn[64] = {};
 			std::memcpy(tailIn, s + fullPixels * 4, static_cast<size_t>(rem) * 4);
 			alignas(16) BYTE tY[16] = {}, tU[16] = {}, tV[16] = {}, tA[16] = {};
-			VMX_ConvertBGRABlock(reinterpret_cast<__m128i*>(tailIn), tY, tU, tV, tA,
-			                     colorTables[0], colorTables[1], colorTables[2]);
+			VMX_ConvertBGRABlock(tailIn, tY, tU, tV, tA, k);
 			int yAvail = iStrideY - fullPixels;
 			if (yAvail > 16) yAvail = 16;
 			if (yAvail > 0) std::memcpy(pY + fullPixels, tY, static_cast<size_t>(yAvail));
@@ -2724,180 +2691,102 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	}
 }
 
-void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+// Native NEON planar 4:2:2 + A -> BGRA, bit-exact with VMX_ConvertYUV16ToBGRA_128 in vmxcodec_x86.cpp.
+// _mm_mulhi_epi16 is vmull + vuzp2 (the colour constants can be odd, so vqdmulh would round
+// differently). The chroma products are taken once for the 8 U/V samples and then duplicated,
+// which equals duplicating first because every step is per lane. vqshrun = srai + packus.
+static inline int16x8_t VMX_MulHiS16(int16x8_t a, int16x8_t c)
 {
-	BYTE* alignedDst;
-	int alignedStride;
-	VMX_CreateAlignedStrideBuffer(pDst, dstStride, sz, &alignedDst, &alignedStride, 64, 4);
+	const int32x4_t lo = vmull_s16(vget_low_s16(a), vget_low_s16(c));
+	const int32x4_t hi = vmull_high_s16(a, c);
+	return vuzp2q_s16(vreinterpretq_s16_s32(lo), vreinterpretq_s16_s32(hi));
+}
 
-	int width = sz.width;
-	int height = sz.height;
+struct VMX_YuvToRgbConst
+{
+	int16x8_t y, r, gu, gv, b;
+	explicit VMX_YuvToRgbConst(const short* t)
+		: y(vdupq_n_s16(t[0])), r(vdupq_n_s16(t[1])), gu(vdupq_n_s16(t[2])), gv(vdupq_n_s16(t[3])), b(vdupq_n_s16(t[4])) {}
+};
 
-	BYTE* aDst = alignedDst;
+static inline void VMX_ConvertYUV16ToBGRA_NEON(uint8x16_t yLine, uint8x8_t u8, uint8x8_t v8, uint8x16_t aLine, const VMX_YuvToRgbConst& k, BYTE* d)
+{
+	yLine = vqsubq_u8(yLine, vdupq_n_u8(16));
+	const int16x8_t y0 = VMX_MulHiS16(vreinterpretq_s16_u16(vshll_n_u8(vget_low_u8(yLine), 6)), k.y);
+	const int16x8_t y1 = VMX_MulHiS16(vreinterpretq_s16_u16(vshll_high_n_u8(yLine, 6)), k.y);
 
-	BYTE* pY = pSrcY;
-	BYTE* pU = pSrcU;
-	BYTE* pV = pSrcV;
-	BYTE* pA = pSrcA;
+	const int16x8_t u = vreinterpretq_s16_u16(vsubl_u8(u8, vdup_n_u8(128)));
+	const int16x8_t v = vreinterpretq_s16_u16(vsubl_u8(v8, vdup_n_u8(128)));
+	const int16x8_t v6 = vshlq_n_s16(v, 6);
+	const int16x8_t u6 = vshlq_n_s16(u, 6);
+	const int16x8_t rc = VMX_MulHiS16(v6, k.r);
+	const int16x8_t bc = VMX_MulHiS16(vshlq_n_s16(u, 7), k.b);
+	const int16x8_t gu = VMX_MulHiS16(u6, k.gu);
+	const int16x8_t gv = VMX_MulHiS16(v6, k.gv);
 
-	__m128i rounding = _mm_set1_epi16(8);
+	const int16x8_t rnd = vdupq_n_s16(8);
+	const int16x8_t r0 = vqaddq_s16(vqaddq_s16(vzip1q_s16(rc, rc), y0), rnd);
+	const int16x8_t r1 = vqaddq_s16(vqaddq_s16(vzip2q_s16(rc, rc), y1), rnd);
+	const int16x8_t b0 = vqaddq_s16(vqaddq_s16(vzip1q_s16(bc, bc), y0), rnd);
+	const int16x8_t b1 = vqaddq_s16(vqaddq_s16(vzip2q_s16(bc, bc), y1), rnd);
+	const int16x8_t g0 = vqaddq_s16(vqsubq_s16(vqsubq_s16(y0, vzip1q_s16(gu, gu)), vzip1q_s16(gv, gv)), rnd);
+	const int16x8_t g1 = vqaddq_s16(vqsubq_s16(vqsubq_s16(y1, vzip2q_s16(gu, gu)), vzip2q_s16(gv, gv)), rnd);
+
+	uint8x16x4_t out;
+	out.val[0] = vqshrun_high_n_s16(vqshrun_n_s16(b0, 4), b1, 4);
+	out.val[1] = vqshrun_high_n_s16(vqshrun_n_s16(g0, 4), g1, 4);
+	out.val[2] = vqshrun_high_n_s16(vqshrun_n_s16(r0, 4), r1, 4);
+	out.val[3] = aLine;
+	vst4q_u8(d, out);
+}
+
+// Full 16-pixel blocks are converted in place; the last partial block goes through a
+// zero-padded copy, as in VMX_YUV4224ToBGRA_128. pSrcA == nullptr means opaque (BGRX).
+static void VMX_YUV4224ToBGRA_NEON(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+	const int width = sz.width;
+	const int height = sz.height;
+	const int fullPixels = width & ~15;
+	const int rem = width - fullPixels;
+	const VMX_YuvToRgbConst k(colorTable);
+	const uint8x16_t opaque = vdupq_n_u8(255);
 
 	for (int y = 0; y < height; y++)
 	{
-		BYTE* d = aDst;
-		for (int x = 0; x < width; x += 16)
+		const BYTE* pY = pSrcY + static_cast<size_t>(y) * iStrideY;
+		const BYTE* pU = pSrcU + static_cast<size_t>(y) * iStrideU;
+		const BYTE* pV = pSrcV + static_cast<size_t>(y) * iStrideV;
+		const BYTE* pA = pSrcA ? pSrcA + static_cast<size_t>(y) * iStrideA : nullptr;
+		BYTE* d = pDst + static_cast<size_t>(y) * dstStride;
+
+		for (int x = 0; x < fullPixels; x += 16)
 		{
-
-			//Load 16 pixels from Y plane, 8 pixels each from U and V
-			__m128i yLine = _mm_loadu_si128((__m128i*)pY);
-			__m128i u = _mm_loadl_epi64((__m128i*)pU);
-			__m128i v = _mm_loadl_epi64((__m128i*)pV);
-			__m128i aLine = _mm_loadu_si128((__m128i*)pA);
-
-			yLine = _mm_subs_epu8(yLine, _mm_set1_epi8(16));
-
-			//Convert all planes to 16bit ready for multiplication
-			__m128i y0 = _mm_cvtepu8_epi16(yLine);
-			__m128i y1 = _mm_cvtepu8_epi16(_mm_srli_si128(yLine, 8));
-
-			__m128i a0 = _mm_cvtepu8_epi16(aLine);
-			__m128i a1 = _mm_cvtepu8_epi16(_mm_srli_si128(aLine, 8));
-
-			u = _mm_cvtepu8_epi16(u);
-			v = _mm_cvtepu8_epi16(v);
-			u = _mm_sub_epi16(u, _mm_set1_epi16(128));
-			v = _mm_sub_epi16(v, _mm_set1_epi16(128));
-
-			//Duplicate U and V into pairs of the same value
-			__m128i u0 = _mm_unpacklo_epi16(u, u);
-			__m128i u1 = _mm_unpackhi_epi16(u, u);
-			__m128i v0 = _mm_unpacklo_epi16(v, v);
-			__m128i v1 = _mm_unpackhi_epi16(v, v);
-
-			/////////////////
-			//Pixel Group A
-			/////////////////
-			y0 = _mm_slli_epi16(y0, 6);
-			y0 = _mm_mulhi_epi16(y0, _mm_set1_epi16(colorTable[0])); //19076
-
-			v0 = _mm_slli_epi16(v0, 6);
-			__m128i r = _mm_mulhi_epi16(v0, _mm_set1_epi16(colorTable[1])); //29372
-			r = _mm_adds_epi16(r, y0);
-
-			__m128i b = _mm_slli_epi16(u0, 7);
-			b = _mm_mulhi_epi16(b, _mm_set1_epi16(colorTable[4])); //17304
-			b = _mm_adds_epi16(b, y0);
-
-			u0 = _mm_slli_epi16(u0, 6);
-			__m128i g = _mm_mulhi_epi16(u0, _mm_set1_epi16(colorTable[2])); //3494
-			__m128i tmp = _mm_mulhi_epi16(v0, _mm_set1_epi16(colorTable[3])); //8731
-			g = _mm_subs_epi16(y0, g);
-			g = _mm_subs_epi16(g, tmp);
-
-			r = _mm_adds_epi16(r, rounding);
-			g = _mm_adds_epi16(g, rounding);
-			b = _mm_adds_epi16(b, rounding);
-			r = _mm_srai_epi16(r, 4);
-			g = _mm_srai_epi16(g, 4);
-			b = _mm_srai_epi16(b, 4);
-
-			//b g b g b g b g
-			__m128i bg0 = _mm_unpacklo_epi16(b, g);
-			__m128i bg1 = _mm_unpackhi_epi16(b, g);
-
-			//r a r a r a r a
-			__m128i ra0 = _mm_unpacklo_epi16(r, a0);
-			__m128i ra1 = _mm_unpackhi_epi16(r, a0);
-
-			//bgbgbgbgbgbgbgbg
-			bg0 = _mm_packus_epi16(bg0, bg1);
-			//rararararararara
-			ra1 = _mm_packus_epi16(ra0, ra1);
-
-			__m128i bgra0 = _mm_unpacklo_epi16(bg0, ra1);
-			__m128i bgra1 = _mm_unpackhi_epi16(bg0, ra1);
-
-			_mm_storeu_si128((__m128i*)d, bgra0);
-			d += 16;
-			_mm_storeu_si128((__m128i*)d, bgra1);
-			d += 16;
-
-			/////////////////
-			//Pixel Group B
-			/////////////////
-			y1 = _mm_slli_epi16(y1, 6);
-			y1 = _mm_mulhi_epi16(y1, _mm_set1_epi16(colorTable[0])); //19076
-
-			v1 = _mm_slli_epi16(v1, 6);
-			r = _mm_mulhi_epi16(v1, _mm_set1_epi16(colorTable[1])); //29372
-			r = _mm_adds_epi16(r, y1);
-
-			b = _mm_slli_epi16(u1, 7);
-			b = _mm_mulhi_epi16(b, _mm_set1_epi16(colorTable[4])); //17304
-			b = _mm_adds_epi16(b, y1);
-
-			u1 = _mm_slli_epi16(u1, 6);
-			g = _mm_mulhi_epi16(u1, _mm_set1_epi16(colorTable[2])); //3494
-			tmp = _mm_mulhi_epi16(v1, _mm_set1_epi16(colorTable[3])); //8731
-			g = _mm_subs_epi16(y1, g);
-			g = _mm_subs_epi16(g, tmp);
-
-			r = _mm_adds_epi16(r, rounding);
-			g = _mm_adds_epi16(g, rounding);
-			b = _mm_adds_epi16(b, rounding);
-			r = _mm_srai_epi16(r, 4);
-			g = _mm_srai_epi16(g, 4);
-			b = _mm_srai_epi16(b, 4);
-
-			//b g b g b g b g
-			bg0 = _mm_unpacklo_epi16(b, g);
-			bg1 = _mm_unpackhi_epi16(b, g);
-
-			//r a r a r a r a
-			ra0 = _mm_unpacklo_epi16(r, a1);
-			ra1 = _mm_unpackhi_epi16(r, a1);
-
-			//bgbgbgbgbgbgbgbg
-			bg0 = _mm_packus_epi16(bg0, bg1);
-			//rararararararara
-			ra1 = _mm_packus_epi16(ra0, ra1);
-
-			bgra0 = _mm_unpacklo_epi16(bg0, ra1);
-			bgra1 = _mm_unpackhi_epi16(bg0, ra1);
-
-			_mm_storeu_si128((__m128i*)d, bgra0);
-			d += 16;
-			_mm_storeu_si128((__m128i*)d, bgra1);
-			d += 16;
-
-			//Output = [BGRA BGRA BGRA BGRA] [BGRA BGRA BGRA BGRA]
-			pY += 16;
-			pU += 8;
-			pV += 8;
-			pA += 16;
-
+			VMX_ConvertYUV16ToBGRA_NEON(vld1q_u8(pY + x), vld1_u8(pU + (x >> 1)), vld1_u8(pV + (x >> 1)),
+			                            pA ? vld1q_u8(pA + x) : opaque, k, d + x * 4);
 		}
-		pSrcY += iStrideY;
-		pSrcU += iStrideU;
-		pSrcV += iStrideV;
-		pSrcA += iStrideA;
-		pY = pSrcY;
-		pU = pSrcU;
-		pV = pSrcV;
-		pA = pSrcA;
-		aDst += alignedStride;
+
+		if (rem > 0)
+		{
+			alignas(16) BYTE tY[16] = {}, tU[16] = {}, tV[16] = {}, tA[16] = {};
+			alignas(16) BYTE tD[64] = {};
+			std::memcpy(tY, pY + fullPixels, static_cast<size_t>(rem));
+			std::memcpy(tU, pU + (fullPixels >> 1), static_cast<size_t>(rem >> 1));
+			std::memcpy(tV, pV + (fullPixels >> 1), static_cast<size_t>(rem >> 1));
+			if (pA) std::memcpy(tA, pA + fullPixels, static_cast<size_t>(rem));
+			VMX_ConvertYUV16ToBGRA_NEON(vld1q_u8(tY), vld1_u8(tU), vld1_u8(tV), pA ? vld1q_u8(tA) : opaque, k, tD);
+			std::memcpy(d + fullPixels * 4, tD, static_cast<size_t>(rem) * 4);
+		}
 	}
-	VMX_CopyFromAlignedStrideBufferAndFree(alignedDst, alignedStride, pDst, dstStride, sz, 4);
+}
+
+void VMX_YUV4224ToBGRA(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pSrcA, int iStrideA, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
+{
+	VMX_YUV4224ToBGRA_NEON(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, pSrcA, iStrideA, pDst, dstStride, sz, colorTable);
 }
 
 void VMX_YUV4224ToBGRX(BYTE* pSrcY, int iStrideY, BYTE* pSrcU, int iStrideU, BYTE* pSrcV, int iStrideV, BYTE* pDst, int dstStride, VMX_SIZE sz, const short* colorTable)
 {
-	//BGRX has no alpha plane. The BGRA converter reads 16 alpha bytes per 16 pixels and resets
-	//to the row start every line, so one opaque row with stride 0 makes every alpha 255.
-	BYTE* opaque = (BYTE*)malloc((size_t)sz.width + 64);
-	memset(opaque, 0xFF, (size_t)sz.width + 64);
-	VMX_YUV4224ToBGRA(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, opaque, 0, pDst, dstStride, sz, colorTable);
-	free(opaque);
+	VMX_YUV4224ToBGRA_NEON(pSrcY, iStrideY, pSrcU, iStrideU, pSrcV, iStrideV, nullptr, 0, pDst, dstStride, sz, colorTable);
 }
 
 float VMX_CalculatePSNR_128(BYTE* pImage1, BYTE* pImage2, int stride, int bytesPerPixel, VMX_SIZE sz)
