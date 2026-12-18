@@ -285,7 +285,7 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 #else
 #define VMX_FORCEINLINE inline __attribute__((always_inline))
 #endif
-template <int ShiftRow, int RoundRow, bool ScaleIsShift>
+template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true>
 static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
 	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const uint16_t* matrix, int16x8_t* out)
 {
@@ -327,6 +327,11 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	y6 = VMX_FdctQuant<ScaleIsShift>(y6, matrix + 48);
 	y7 = VMX_FdctQuant<ScaleIsShift>(y7, matrix + 56);
 
+	if (!Zig)
+	{
+		out[0] = y0; out[1] = y1; out[2] = y2; out[3] = y3; out[4] = y4; out[5] = y5; out[6] = y6; out[7] = y7;
+		return;
+	}
 	// Zigzag.
 	int8x16x4_t lo = { { vreinterpretq_s8_s16(y0), vreinterpretq_s8_s16(y1), vreinterpretq_s8_s16(y2), vreinterpretq_s8_s16(y3) } };
 	int8x16x4_t hi = { { vreinterpretq_s8_s16(y4), vreinterpretq_s8_s16(y5), vreinterpretq_s8_s16(y6), vreinterpretq_s8_s16(y7) } };
@@ -336,7 +341,7 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	out[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[15])));
 }
 
-template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift>
+template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true>
 static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
 	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
 {
@@ -401,7 +406,7 @@ static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t 
 	int16x8_t r5 = vqaddq_s16(tm465, tmp5);
 	int16x8_t r7 = vqsubq_s16(tmp6, tp465);
 
-	VMX_FdctRowQuantZig<ShiftRow, RoundRow, ScaleIsShift>(r0, r1, r2, r3, r4, r5, r6, r7, matrix, out);
+	VMX_FdctRowQuantZig<ShiftRow, RoundRow, ScaleIsShift, Zig>(r0, r1, r2, r3, r4, r5, r6, r7, matrix, out);
 }
 static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
@@ -415,7 +420,7 @@ static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* 
 	*out7 = vreinterpretq_m128i_s16(o[7]);
 }
 
-template <bool ScaleIsShift>
+template <bool ScaleIsShift, bool Zig = true>
 static VMX_FORCEINLINE void VMX_FdctQuantZig8(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
 	const int16x8_t vadd = vdupq_n_s16(addVal);
@@ -423,7 +428,7 @@ static VMX_FORCEINLINE void VMX_FdctQuantZig8(const BYTE* src, int stride, const
 	VMX_LOAD8(0); VMX_LOAD8(1); VMX_LOAD8(2); VMX_LOAD8(3); VMX_LOAD8(4); VMX_LOAD8(5); VMX_LOAD8(6); VMX_LOAD8(7);
 #undef VMX_LOAD8
 	int16x8_t o[8];
-	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL, SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
+	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL, SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, Zig>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
@@ -472,6 +477,29 @@ static inline uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int1
 	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
 }
 
+// Zigzag position -> index of that coefficient in the unzigzagged row pass output
+// (vector c = column c, lane r = row r, so index c * 8 + r).
+alignas(16) static const uint8_t kZzStore[64] = { 0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63 };
+// Value at zigzag position p (a pointer that walks TempBlock in zigzag positions).
+#define VMX_ZZ(p) TempBlock[kZzStore[(p) - TempBlock]]
+
+// Nonzero bitmap in zigzag order of an unzigzagged block, DC bit cleared.
+static inline uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
+	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7)
+{
+	const uint8x16_t w = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+#define VMX_NB(a, b) vuzp1q_u8(vreinterpretq_u8_u16(vtstq_s16(a, a)), vreinterpretq_u8_u16(vtstq_s16(b, b)))
+	const uint8x16x4_t nb = { { VMX_NB(y0, y1), VMX_NB(y2, y3), VMX_NB(y4, y5), VMX_NB(y6, y7) } };
+#undef VMX_NB
+	uint8x16_t z0 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore)), w);
+	uint8x16_t z1 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 16)), w);
+	uint8x16_t z2 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 32)), w);
+	uint8x16_t z3 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 48)), w);
+	uint8x16_t v = vpaddq_u8(vpaddq_u8(z0, z1), vpaddq_u8(z2, z3));
+	v = vpaddq_u8(v, v);
+	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
+}
+
 static inline uint64_t VMX_BitReverse64(uint64_t v)
 {
 #if defined(__clang__)
@@ -481,6 +509,16 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 #endif
 }
 
+// EncodeDC + EmitBits32 with no branch: a zero difference is written as 11.
+#define VMX_EncodeDCBranchless(data, dv) { \
+	const int dv_ = (dv); \
+	const uint32_t in_ = (uint32_t)(Get2MagSign(dv_) + 1); \
+	const int len_ = dv_ ? 63 - 2 * (int)__lzcnt(in_) : 2; \
+	const buffer_t code_ = dv_ ? (buffer_t)in_ : 3; \
+	data.BitsLeft -= len_; \
+	data.Temp |= code_ << (data.BitsLeft & 63); \
+	EmitBitsMax(data); \
+}
 // One (zero run, value) pair in a single write.
 #define EncodeRunValue(data, v) { \
 	zeroLut = GolombZeroCodeLut[nz]; \
@@ -519,12 +557,12 @@ static inline void VMX_FdctColDup(const BYTE* src, int stride, int16x8_t r[8])
 	r[7] = vsubq_s16(vqdmulhq_n_s16(u, (int16_t)FDCT_TAN1 / 2), v);
 }
 
-template <bool ScaleIsShift>
+template <bool ScaleIsShift, bool Zig = true>
 static VMX_FORCEINLINE void VMX_FdctDup(const BYTE* src, int stride, const uint16_t* matrix, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
 	int16x8_t r[8], o[8];
 	VMX_FdctColDup(src, stride, r);
-	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], matrix, o);
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, Zig>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], matrix, o);
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
@@ -629,29 +667,27 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			src += 8;
 			if (key >= 0 && key == flatKey)
 			{
-				EncodeDC(dataDC, (flatDc - dcPred));
-				EmitBits32(dataDC);
+				VMX_EncodeDCBranchless(dataDC, (flatDc - dcPred));
 				dcPred = flatDc;
 				numZeros += 64;
 				continue;
 			}
 			if (!fdctMatrix.scaleIsShift)
 			{
-				if (DupRows) VMX_FdctDup<false>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-				else VMX_FdctQuantZig8<false>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+				if (DupRows) VMX_FdctDup<false, false>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+				else VMX_FdctQuantZig8<false, false>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 			}
-			else if (DupRows) VMX_FdctDup<true>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			else VMX_FdctQuantZig8<true>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			else if (DupRows) VMX_FdctDup<true, false>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			else VMX_FdctQuantZig8<true, false>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 
 			dc = _mm_extract_epi16(a0, 0);
 			dc += dcround;
 			dc >>= dcshift;
 
-			mIndex = VMX_AcMask(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
+			mIndex = VMX_AcMaskNat(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 				vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 
-			EncodeDC(dataDC, (dc - dcPred));
-			EmitBits32(dataDC);
+			VMX_EncodeDCBranchless(dataDC, (dc - dcPred));
 			dcPred = dc;
 
 			if (mIndex == 0)
@@ -665,27 +701,24 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				continue;
 			}
 
+			// The block stays in row pass order (index column * 8 + row); the bitmap above is
+			// already in zigzag order and the values are fetched through kZzStore below.
 			Get2MagSignPlusOneV(a0);
+			Get2MagSignPlusOneV(a1);
+			Get2MagSignPlusOneV(a2);
+			Get2MagSignPlusOneV(a3);
+			Get2MagSignPlusOneV(a4);
+			Get2MagSignPlusOneV(a5);
+			Get2MagSignPlusOneV(a6);
+			Get2MagSignPlusOneV(a7);
 			_mm_store_si128((__m128i*) & TempBlock[0], a0);
-
-			if ((mIndex & 0x00000000FFFFFF00)) {
-				Get2MagSignPlusOneV(a1);
-				Get2MagSignPlusOneV(a2);
-				Get2MagSignPlusOneV(a3);
-				_mm_store_si128((__m128i*) & TempBlock[8], a1);
-				_mm_store_si128((__m128i*) & TempBlock[16], a2);
-				_mm_store_si128((__m128i*) & TempBlock[24], a3);
-			}
-			if ((mIndex & 0xFFFFFFFF00000000)) {
-				Get2MagSignPlusOneV(a4);
-				Get2MagSignPlusOneV(a5);
-				Get2MagSignPlusOneV(a6);
-				Get2MagSignPlusOneV(a7);
-				_mm_store_si128((__m128i*) & TempBlock[32], a4);
-				_mm_store_si128((__m128i*) & TempBlock[40], a5);
-				_mm_store_si128((__m128i*) & TempBlock[48], a6);
-				_mm_store_si128((__m128i*) & TempBlock[56], a7);
-			}
+			_mm_store_si128((__m128i*) & TempBlock[8], a1);
+			_mm_store_si128((__m128i*) & TempBlock[16], a2);
+			_mm_store_si128((__m128i*) & TempBlock[24], a3);
+			_mm_store_si128((__m128i*) & TempBlock[32], a4);
+			_mm_store_si128((__m128i*) & TempBlock[40], a5);
+			_mm_store_si128((__m128i*) & TempBlock[48], a6);
+			_mm_store_si128((__m128i*) & TempBlock[56], a7);
 
 			pos = TempBlock;
 			end = pos + 64;
@@ -696,7 +729,7 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			numZeros += nz;
 			EncodeZeros(dataAC);
 			EmitBitsAC(dataAC);
-			EncodeValue(dataAC, pos[0]);
+			EncodeValue(dataAC, VMX_ZZ(pos));
 			pos++;
 			mIndex <<= nz;
 			mIndex <<= 1;
@@ -705,9 +738,35 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 			{
 				nz = __lzcnt64(mIndex);
 				pos += nz;
-				EncodeRunValue(dataAC, pos[0]);
+				// Two (zero run, value) pairs in one write when they fit in 56 bits; EmitBitsAC
+				// always leaves at least 57 free.
+				const GolombZeroCodeLookup z1 = GolombZeroCodeLut[nz];
+				const uint32_t v1 = (uint16_t)VMX_ZZ(pos);
+				const int l1v = 63 - 2 * (int)__lzcnt(v1);
+				const int len1 = z1.length + l1v;
+				const uint64_t c1 = ((uint64_t)z1.value << l1v) | v1;
 				pos++;
 				mIndex <<= nz + 1;
+				if (mIndex)
+				{
+					uint64_t nz2 = __lzcnt64(mIndex);
+					const GolombZeroCodeLookup z2 = GolombZeroCodeLut[nz2];
+					const uint32_t v2 = (uint16_t)VMX_ZZ(pos + nz2);
+					const int l2v = 63 - 2 * (int)__lzcnt(v2);
+					const int len2 = z2.length + l2v;
+					if (len1 + len2 <= 56)
+					{
+						const uint64_t c2 = ((uint64_t)z2.value << l2v) | v2;
+						pos += nz2 + 1;
+						mIndex <<= nz2 + 1;
+						dataAC.BitsLeft -= len1 + len2;
+						dataAC.Temp |= ((c1 << len2) | c2) << (dataAC.BitsLeft & 63);
+						EmitBitsAC(dataAC);
+						continue;
+					}
+				}
+				dataAC.BitsLeft -= len1;
+				dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
 				EmitBitsAC(dataAC);
 			}
 			numZeros = end - pos;
