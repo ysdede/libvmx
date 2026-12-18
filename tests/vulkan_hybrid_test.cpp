@@ -1106,14 +1106,107 @@ static bool VerifyP216Case(VMX_VulkanContext* vk, const P216CaseSpec& tc)
 		int minLen = (cpuLen < gpuLen) ? cpuLen : gpuLen;
 		for (int i = 0; i < minLen; i++)
 			if (cpuStream[i] != gpuStream[i]) { firstDiff = i; break; }
-		printf("FAIL [%s]: %s BITSTREAM MISMATCH! cpuLen=%d gpuLen=%d firstDiff=%d\n",
+		printf("FAIL [%s]: %s ENCODE BITSTREAM MISMATCH! cpuLen=%d gpuLen=%d firstDiff=%d\n",
 			tc.name, tc.hasAlpha ? "PA16" : "P216", cpuLen, gpuLen, firstDiff);
 		ok = false;
 	}
-	else
+
+	// Verify 10-bit P216/PA16 Decode bit-exactness against CPU VMX_DecodeP216/VMX_DecodePA16
+	if (ok)
 	{
-		printf("PASS %-34s %dx%d stream=%d B (0 bit diffs, %s)\n",
-			tc.name, tc.w, tc.h, cpuLen, tc.hasAlpha ? "PA16" : "P216");
+		VMX_INSTANCE* cpuDec = VMX_Create({ tc.w, tc.h }, tc.profile, VMX_COLORSPACE_BT709);
+		VMX_INSTANCE* gpuDec = VMX_Create({ tc.w, tc.h }, tc.profile, VMX_COLORSPACE_BT709);
+		if (tc.scalar) { cpuDec->avx2 = 0; gpuDec->avx2 = 0; }
+
+		std::vector<BYTE> cpuDst(allocBytes, 0xA5);
+		std::vector<BYTE> gpuDst(allocBytes, 0xA5);
+
+		VMX_ERR dErr = VMX_LoadFrom(cpuDec, cpuStream.data(), cpuLen);
+		if (dErr == VMX_ERR_OK)
+			dErr = tc.hasAlpha
+				? VMX_DecodePA16(cpuDec, cpuDst.data(), static_cast<int>(strideBytes))
+				: VMX_DecodeP216(cpuDec, cpuDst.data(), static_cast<int>(strideBytes));
+
+		VkBuffer dstHostBuf = VK_NULL_HANDLE, dstDevBuf = VK_NULL_HANDLE;
+		VkDeviceMemory dstHostMem = VK_NULL_HANDLE, dstDevMem = VK_NULL_HANDLE;
+		VMX_VulkanCreateBuffer(vk, allocBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &dstHostBuf, &dstHostMem);
+		VMX_VulkanCreateBuffer(vk, allocBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &dstDevBuf, &dstDevMem);
+		void* dp = nullptr;
+		vkMapMemory(dev, dstHostMem, 0, allocBytes, 0, &dp);
+		memset(dp, 0xA5, allocBytes);
+		VMX_VulkanCopyBufferSync(vk, dstHostBuf, dstDevBuf, allocBytes);
+
+		VMX_VulkanTiming dt{};
+		VMX_ERR gdErr = tc.hasAlpha
+			? VMX_VulkanDecodePA16ToDeviceBuffer(vk, gpuDec, cpuStream.data(), cpuLen, dstDevBuf, strideBytes, &dt)
+			: VMX_VulkanDecodeP216ToDeviceBuffer(vk, gpuDec, cpuStream.data(), cpuLen, dstDevBuf, strideBytes, &dt);
+		VMX_VulkanCopyBufferSync(vk, dstDevBuf, dstHostBuf, allocBytes);
+		memcpy(gpuDst.data(), dp, allocBytes);
+		vkUnmapMemory(dev, dstHostMem);
+
+		if (dErr != VMX_ERR_OK || gdErr != VMX_ERR_OK)
+		{
+			printf("FAIL [%s]: %s DECODE FAILED (cpu=%d gpu=%d)\n",
+				tc.name, tc.hasAlpha ? "PA16" : "P216", static_cast<int>(dErr), static_cast<int>(gdErr));
+			ok = false;
+		}
+		else
+		{
+			const int numPlanes = tc.hasAlpha ? 3 : 2;
+			const size_t planeBytes = static_cast<size_t>(strideBytes) * static_cast<size_t>(tc.h);
+			const size_t rowBytes = static_cast<size_t>(tc.w) * 2u;
+			int diffCount = 0;
+			int firstP = -1, firstY = -1, firstX = -1;
+			uint16_t expVal = 0, gotVal = 0;
+			for (int pl = 0; pl < numPlanes; pl++)
+			{
+				for (int y = 0; y < tc.h; y++)
+				{
+					const size_t rowOff = static_cast<size_t>(pl) * planeBytes + static_cast<size_t>(y) * strideBytes;
+					if (memcmp(cpuDst.data() + rowOff, gpuDst.data() + rowOff, rowBytes) != 0)
+					{
+						for (int x = 0; x < tc.w; x++)
+						{
+							const size_t o = rowOff + static_cast<size_t>(x) * 2u;
+							uint16_t c = static_cast<uint16_t>(cpuDst[o] | (cpuDst[o + 1] << 8));
+							uint16_t g = static_cast<uint16_t>(gpuDst[o] | (gpuDst[o + 1] << 8));
+							if (c != g)
+							{
+								if (firstP < 0) { firstP = pl; firstY = y; firstX = x; expVal = c; gotVal = g; }
+								diffCount++;
+							}
+						}
+					}
+					for (size_t b = rowBytes; b < strideBytes; b++)
+					{
+						if (gpuDst[rowOff + b] != 0xA5)
+						{
+							if (firstP < 0) { firstP = pl; firstY = y; firstX = static_cast<int>(b / 2); expVal = 0xA5A5; gotVal = gpuDst[rowOff + b]; }
+							diffCount++;
+							break;
+						}
+					}
+				}
+			}
+			if (diffCount > 0)
+			{
+				printf("FAIL [%s]: %s DECODE MISMATCH! %d diffs (first plane=%d y=%d x=%d cpu=0x%04x(%u) gpu=0x%04x(%u))\n",
+					tc.name, tc.hasAlpha ? "PA16" : "P216", diffCount, firstP, firstY, firstX,
+					expVal, expVal >> 6, gotVal, gotVal >> 6);
+				ok = false;
+			}
+			else
+			{
+				printf("PASS %-34s %dx%d stream=%d B (enc+dec 0 bit diffs, %s)\n",
+					tc.name, tc.w, tc.h, cpuLen, tc.hasAlpha ? "PA16" : "P216");
+			}
+		}
+
+		vkDestroyBuffer(dev, dstHostBuf, nullptr); vkFreeMemory(dev, dstHostMem, nullptr);
+		vkDestroyBuffer(dev, dstDevBuf, nullptr); vkFreeMemory(dev, dstDevMem, nullptr);
+		VMX_Destroy(cpuDec); VMX_Destroy(gpuDec);
 	}
 
 	vkDestroyBuffer(dev, hostBuf, nullptr); vkFreeMemory(dev, hostMem, nullptr);
@@ -1348,6 +1441,101 @@ static void BenchP216Suite(VMX_VulkanContext* vk)
 		vkDestroyBuffer(dev, devBuf, nullptr); vkFreeMemory(dev, devMem, nullptr);
 		vkDestroyBuffer(dev, stageBuf, nullptr); vkFreeMemory(dev, stageMem, nullptr);
 		VMX_Destroy(cpuVmx); VMX_Destroy(gpuVmx);
+	}
+
+	printf("\n## 10-bit P216 / PA16 4K Decode Benchmark (OMT_SQ Q85, T=%d, median of %d, ms/frame)\n\n", threads, iters);
+	printf("| Format | Content | CPU only | CPU+Upload | Hybrid GPU-Res | Hybrid Host-Staged | CPU Ent / GPU IDCT | Exact |\n");
+	printf("|---|---|---:|---:|---:|---:|---|---|\n");
+
+	for (int alphaInt = 0; alphaInt <= 1; alphaInt++)
+	{
+		const bool hasAlpha = (alphaInt != 0);
+		const uint32_t strideBytes = static_cast<uint32_t>(w) * 2u;
+		const size_t imgBytes = static_cast<size_t>(strideBytes) * h * (hasAlpha ? 3u : 2u);
+		const int maxStream = static_cast<int>(imgBytes) + (4 << 20);
+
+		VMX_INSTANCE* encVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_INSTANCE* cpuVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_INSTANCE* gpuVmx = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_SetThreads(encVmx, threads);
+		VMX_SetThreads(cpuVmx, threads);
+		VMX_SetThreads(gpuVmx, threads);
+		std::vector<BYTE> stream(maxStream), cpuDst(imgBytes);
+
+		VkBuffer devBuf = VK_NULL_HANDLE, stageBuf = VK_NULL_HANDLE;
+		VkDeviceMemory devMem = VK_NULL_HANDLE, stageMem = VK_NULL_HANDLE;
+		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBuf, &devMem);
+		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &stageBuf, &stageMem);
+		void* sp = nullptr;
+		vkMapMemory(dev, stageMem, 0, imgBytes, 0, &sp);
+
+		for (const auto& cc : contents)
+		{
+			std::vector<BYTE> src;
+			FillP216Frame(src, w, h, hasAlpha, strideBytes, cc.pat, 7);
+			VMX_SetQuality(encVmx, 85);
+			if (hasAlpha) VMX_EncodePA16(encVmx, src.data(), static_cast<int>(strideBytes), 0);
+			else VMX_EncodeP216(encVmx, src.data(), static_cast<int>(strideBytes), 0);
+			int streamLen = VMX_SaveTo(encVmx, stream.data(), maxStream);
+
+			// Verify bit-exact once
+			VMX_LoadFrom(cpuVmx, stream.data(), streamLen);
+			if (hasAlpha) VMX_DecodePA16(cpuVmx, cpuDst.data(), static_cast<int>(strideBytes));
+			else VMX_DecodeP216(cpuVmx, cpuDst.data(), static_cast<int>(strideBytes));
+
+			VMX_VulkanTiming tm{};
+			if (hasAlpha) VMX_VulkanDecodePA16ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, &tm);
+			else VMX_VulkanDecodeP216ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, &tm);
+			VMX_VulkanCopyBufferSync(vk, devBuf, stageBuf, imgBytes);
+			bool exact = (memcmp(cpuDst.data(), sp, imgBytes) == 0);
+
+			auto median = [](std::vector<double> v) {
+				std::sort(v.begin(), v.end());
+				return v[v.size() / 2];
+			};
+			std::vector<double> tCpuOnly, tCpuUp, tHybGpu, tHybHost, tEnt, tShad;
+			for (int it = 0; it < iters; it++)
+			{
+				double t0 = NowMs();
+				VMX_LoadFrom(cpuVmx, stream.data(), streamLen);
+				if (hasAlpha) VMX_DecodePA16(cpuVmx, cpuDst.data(), static_cast<int>(strideBytes));
+				else VMX_DecodeP216(cpuVmx, cpuDst.data(), static_cast<int>(strideBytes));
+				tCpuOnly.push_back(NowMs() - t0);
+
+				t0 = NowMs();
+				VMX_LoadFrom(cpuVmx, stream.data(), streamLen);
+				if (hasAlpha) VMX_DecodePA16(cpuVmx, static_cast<BYTE*>(sp), static_cast<int>(strideBytes));
+				else VMX_DecodeP216(cpuVmx, static_cast<BYTE*>(sp), static_cast<int>(strideBytes));
+				VMX_VulkanCopyBufferSync(vk, stageBuf, devBuf, imgBytes);
+				tCpuUp.push_back(NowMs() - t0);
+
+				t0 = NowMs();
+				if (hasAlpha) VMX_VulkanDecodePA16ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, &tm);
+				else VMX_VulkanDecodeP216ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, &tm);
+				tHybGpu.push_back(NowMs() - t0);
+				tEnt.push_back(tm.cpuEntropyMs);
+				tShad.push_back(tm.gpuShaderMs);
+
+				t0 = NowMs();
+				if (hasAlpha) VMX_VulkanDecodePA16ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, nullptr);
+				else VMX_VulkanDecodeP216ToDeviceBuffer(vk, gpuVmx, stream.data(), streamLen, devBuf, strideBytes, nullptr);
+				VMX_VulkanCopyBufferSync(vk, devBuf, stageBuf, imgBytes);
+				tHybHost.push_back(NowMs() - t0);
+			}
+
+			printf("| %s | %s | %.2f | %.2f | %.2f | %.2f | %.2f / %.2f | %s |\n",
+				hasAlpha ? "PA16" : "P216", cc.name,
+				median(tCpuOnly), median(tCpuUp), median(tHybGpu), median(tHybHost),
+				median(tEnt), median(tShad), exact ? "yes" : "FAIL");
+			fflush(stdout);
+		}
+
+		vkUnmapMemory(dev, stageMem);
+		vkDestroyBuffer(dev, devBuf, nullptr); vkFreeMemory(dev, devMem, nullptr);
+		vkDestroyBuffer(dev, stageBuf, nullptr); vkFreeMemory(dev, stageMem, nullptr);
+		VMX_Destroy(encVmx); VMX_Destroy(cpuVmx); VMX_Destroy(gpuVmx);
 	}
 }
 
