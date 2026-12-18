@@ -42,63 +42,6 @@
 }
 
 //===========================
-//IDCT Tables for 128bit SIMD
-//===========================
-alignas(16) const short one_corr_128[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
-alignas(16) const short round_inv_row_128[8] = { IRND_INV_ROW, 0, IRND_INV_ROW, 0, IRND_INV_ROW, 0, IRND_INV_ROW, 0 };
-alignas(16) const short round_inv_col_128[8] = { IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL };
-alignas(16) const short round_inv_corr_128[8] = { IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR };
-
-alignas(16) const short round_inv_row_128_10[8] = { IRND_INV_ROW10, 0, IRND_INV_ROW10, 0, IRND_INV_ROW10, 0, IRND_INV_ROW10, 0 };
-alignas(16) const short round_inv_col_128_10[8] = { IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10 };
-alignas(16) const short round_inv_corr_128_10[8] = { IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10 };
-
-alignas(16) const short tg_1_16_128[8] = { 13036, 13036, 13036, 13036, 13036, 13036, 13036, 13036 }; // tg * (2<<16) + 0.5
-alignas(16) const short tg_2_16_128[8] = { 27146, 27146, 27146, 27146, 27146, 27146, 27146, 27146 }; // tg * (2<<16) + 0.5
-alignas(16) const short tg_3_16_128[8] = { -21746, -21746, -21746, -21746, -21746, -21746, -21746, -21746 }; // tg * (2<<16) + 0.5
-alignas(16) const short cos_4_16_128[8] = { -19195, -19195, -19195, -19195, -19195, -19195, -19195, -19195 };// cos * (2<<16) + 0.5
-
-alignas(16) const short tab_i_04_128[] = {
-	16384, 21407, 16384, 8867,
-	16384, -8867, 16384, -21407,
-	16384, 8867, -16384, -21407,
-	-16384, 21407, 16384, -8867,
-	22725, 19266, 19266, -4520,
-	12873, -22725, 4520, -12873,
-	12873, 4520, -22725, -12873,
-	4520, 19266, 19266, -22725 };
-
-alignas(16) const short tab_i_17_128[] = {
-	22725, 29692, 22725, 12299,
-	22725, -12299, 22725, -29692,
-	22725, 12299, -22725, -29692,
-	-22725, 29692, 22725, -12299,
-	31521, 26722, 26722, -6270,
-	17855, -31521, 6270, -17855,
-	17855, 6270, -31521, -17855,
-	6270, 26722, 26722, -31521 };
-
-alignas(16) const short tab_i_26_128[] = {
-	21407, 27969, 21407, 11585,
-	21407, -11585, 21407, -27969,
-	21407, 11585, -21407, -27969,
-	-21407, 27969, 21407, -11585,
-	29692, 25172, 25172, -5906,
-	16819, -29692, 5906, -16819,
-	16819, 5906, -29692, -16819,
-	5906, 25172, 25172, -29692 };
-
-alignas(16) const short tab_i_35_128[] = {
-	19266, 25172, 19266, 10426,
-	19266, -10426, 19266, -25172,
-	19266, 10426, -19266, -25172,
-	-19266, 25172, 19266, -10426,
-	26722, 22654, 22654, -5315,
-	15137, -26722, 5315, -15137,
-	15137, 5315, -26722, -15137,
-	5315, 22654, 22654, -26722 };
-
-//===========================
 //Forward DCT8x8 + Quantize + ZigZag, native NEON
 //===========================
 //
@@ -811,12 +754,310 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+//===========================
+//Inverse quantize + inverse DCT8x8, native NEON
+//===========================
+//
+// Bit-exact port of the SSE kernels in vmxcodec_x86.cpp, following the same rules as the forward
+// transform above. The inverse row tables hold the same per-row constants as kFdctRowConst:
+//   even part: e0 = n*x0 + n*x4, e1 = n*x0 - n*x4, f0 = A*x2 + B*x6, f1 = B*x2 - A*x6
+//   odd part:  o0 = c1*x1 + c3*x3 + c5*x5 + c7*x7    o1 = c3*x1 - c7*x3 - c1*x5 - c5*x7
+//              o2 = c5*x1 - c1*x3 + c7*x5 + c3*x7    o3 = c7*x1 - c5*x3 + c3*x5 - c1*x7
+// Coefficients arrive transposed (coef[column * 8 + row]), so vector c already holds column c of every
+// row and the row pass needs no transpose of its input. The entropy decoder stores through
+// kScanTransposed, which makes the inverse zigzag free.
+// tests/idct_ref_test.cpp checks this against a scalar model of the SSE code.
+alignas(64) static const uint8_t kScanTransposed[64] = {
+	0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35,
+	28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63 };
+// The first ten zigzag positions lie in the top left 4x4 corner.
+static const unsigned int kCornerCoefs = 10;
+
+static inline void VMX_TransposeMatrix(const unsigned short* matrix, unsigned short* transposed)
+{
+	int16x8_t r[8];
+	for (int i = 0; i < 8; i++) r[i] = vreinterpretq_s16_u16(vld1q_u16(matrix + i * 8));
+	VMX_Transpose8x8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+	for (int i = 0; i < 8; i++) vst1q_u16(transposed + i * 8, vreinterpretq_u16_s16(r[i]));
+}
+
+// (x * c) >> 16 for an odd c, where vqdmulh with c / 2 is not exact.
+static inline int16x8_t VMX_MulHiOdd(int16x8_t x, int16_t c)
+{
+	return vuzp2q_s16(vreinterpretq_s16_s32(vmull_n_s16(vget_low_s16(x), c)), vreinterpretq_s16_s32(vmull_high_n_s16(x, c)));
+}
+
+// Row pass for four rows. Corner: columns 4-7 are zero.
+template <int Shift, bool Corner>
+static VMX_FORCEINLINE void VMX_IdctRows4(const int16x4_t* x, const int16x4_t* c, int16x4_t* out)
+{
+	const int32x4_t round = vdupq_n_s32(1 << (Shift - 1));
+	int32x4_t e0 = vmlal_s16(round, x[0], c[0]), e1 = e0;
+	int32x4_t f0 = vmull_s16(x[2], c[1]), f1 = vmull_s16(x[2], c[2]);
+	int32x4_t o0 = vmull_s16(x[1], c[3]), o1 = vmull_s16(x[1], c[4]);
+	int32x4_t o2 = vmull_s16(x[1], c[5]), o3 = vmull_s16(x[1], c[6]);
+	o0 = vmlal_s16(o0, x[3], c[4]);
+	o1 = vmlsl_s16(o1, x[3], c[6]);
+	o2 = vmlsl_s16(o2, x[3], c[3]);
+	o3 = vmlsl_s16(o3, x[3], c[5]);
+	if (!Corner)
+	{
+		e0 = vmlal_s16(e0, x[4], c[0]);
+		e1 = vmlsl_s16(e1, x[4], c[0]);
+		f0 = vmlal_s16(f0, x[6], c[2]);
+		f1 = vmlsl_s16(f1, x[6], c[1]);
+		o0 = vmlal_s16(vmlal_s16(o0, x[5], c[5]), x[7], c[6]);
+		o1 = vmlsl_s16(vmlsl_s16(o1, x[5], c[3]), x[7], c[5]);
+		o2 = vmlal_s16(vmlal_s16(o2, x[5], c[6]), x[7], c[4]);
+		o3 = vmlsl_s16(vmlal_s16(o3, x[5], c[4]), x[7], c[3]);
+	}
+	const int32x4_t a0 = vaddq_s32(e0, f0), a3 = vsubq_s32(e0, f0), a1 = vaddq_s32(e1, f1), a2 = vsubq_s32(e1, f1);
+	out[0] = vqshrn_n_s32(vaddq_s32(a0, o0), Shift);
+	out[7] = vqshrn_n_s32(vsubq_s32(a0, o0), Shift);
+	out[1] = vqshrn_n_s32(vaddq_s32(a1, o1), Shift);
+	out[6] = vqshrn_n_s32(vsubq_s32(a1, o1), Shift);
+	out[2] = vqshrn_n_s32(vaddq_s32(a2, o2), Shift);
+	out[5] = vqshrn_n_s32(vsubq_s32(a2, o2), Shift);
+	out[3] = vqshrn_n_s32(vaddq_s32(a3, o3), Shift);
+	out[4] = vqshrn_n_s32(vsubq_s32(a3, o3), Shift);
+}
+
+// Corner: only coefficients in the top left 4x4 corner may be nonzero.
+template <bool Is16, bool Corner>
+static VMX_FORCEINLINE void VMX_IDCT_8X8_NEON(const short* coef, const unsigned short* matrixT, BYTE* dst, int stride, short addVal)
+{
+	const int shiftRow = Is16 ? SHIFT_INV_ROW10 : SHIFT_INV_ROW, shiftCol = Is16 ? SHIFT_INV_COL10 : SHIFT_INV_COL;
+	const int16x8_t half = vdupq_n_s16(1);
+	int16x8_t r0, r1, r2, r3, r4, r5, r6, r7;
+	{
+		const int columns = Corner ? 4 : 8;
+		int16x4_t lo[8], hi[8], outLo[8], outHi[8], cLo[7], cHi[7];
+		for (int i = 0; i < columns; i++)
+		{
+			if (Corner)
+			{
+				lo[i] = vshr_n_s16(vmul_s16(vld1_s16(coef + i * 8), vreinterpret_s16_u16(vld1_u16(matrixT + i * 8))), Is16 ? 2 : 4);
+			}
+			else
+			{
+				const int16x8_t v = vshrq_n_s16(vmulq_s16(vld1q_s16(coef + i * 8), vreinterpretq_s16_u16(vld1q_u16(matrixT + i * 8))), Is16 ? 2 : 4);
+				lo[i] = vget_low_s16(v);
+				hi[i] = vget_high_s16(v);
+			}
+		}
+		for (int i = 0; i < 7; i++) { cLo[i] = vld1_s16(kFdctRowConst[i]); if (!Corner) cHi[i] = vld1_s16(kFdctRowConst[i] + 4); }
+		VMX_IdctRows4<shiftRow, Corner>(lo, cLo, outLo);
+		if (Corner)
+		{
+			const int16x8_t a0 = vcombine_s16(outLo[0], outLo[4]), a1 = vcombine_s16(outLo[1], outLo[5]);
+			const int16x8_t a2 = vcombine_s16(outLo[2], outLo[6]), a3 = vcombine_s16(outLo[3], outLo[7]);
+			const int32x4_t b0 = vreinterpretq_s32_s16(vtrn1q_s16(a0, a1)), b1 = vreinterpretq_s32_s16(vtrn2q_s16(a0, a1));
+			const int32x4_t b2 = vreinterpretq_s32_s16(vtrn1q_s16(a2, a3)), b3 = vreinterpretq_s32_s16(vtrn2q_s16(a2, a3));
+			r0 = vreinterpretq_s16_s32(vtrn1q_s32(b0, b2));
+			r1 = vreinterpretq_s16_s32(vtrn1q_s32(b1, b3));
+			r2 = vreinterpretq_s16_s32(vtrn2q_s32(b0, b2));
+			r3 = vreinterpretq_s16_s32(vtrn2q_s32(b1, b3));
+			r4 = r5 = r6 = r7 = vdupq_n_s16(0);
+		}
+		else
+		{
+			VMX_IdctRows4<shiftRow, Corner>(hi, cHi, outHi);
+			r0 = vcombine_s16(outLo[0], outHi[0]); r1 = vcombine_s16(outLo[1], outHi[1]);
+			r2 = vcombine_s16(outLo[2], outHi[2]); r3 = vcombine_s16(outLo[3], outHi[3]);
+			r4 = vcombine_s16(outLo[4], outHi[4]); r5 = vcombine_s16(outLo[5], outHi[5]);
+			r6 = vcombine_s16(outLo[6], outHi[6]); r7 = vcombine_s16(outLo[7], outHi[7]);
+			VMX_Transpose8x8(r0, r1, r2, r3, r4, r5, r6, r7);
+		}
+	}
+
+	// Column pass: tan(1), tan(2) and tan(3) - 1 are even constants, cos(4) - 1 is odd.
+	int16x8_t t35, t53, t71, t17, t26, t62, s04, d04;
+	if (Corner)
+	{
+		t35 = r3;
+		t53 = vqnegq_s16(vqaddq_s16(vqdmulhq_n_s16(r3, -21746 / 2), r3));
+		t71 = r1;
+		t17 = vqdmulhq_n_s16(r1, 13036 / 2);
+		t26 = r2;
+		t62 = vqdmulhq_n_s16(r2, 27146 / 2);
+		s04 = d04 = r0;
+	}
+	else
+	{
+		t35 = vqaddq_s16(vqaddq_s16(vqdmulhq_n_s16(r5, -21746 / 2), r5), r3);
+		t53 = vqsubq_s16(r5, vqaddq_s16(vqdmulhq_n_s16(r3, -21746 / 2), r3));
+		t71 = vqaddq_s16(vqdmulhq_n_s16(r7, 13036 / 2), r1);
+		t17 = vqsubq_s16(vqdmulhq_n_s16(r1, 13036 / 2), r7);
+		t26 = vqaddq_s16(vqdmulhq_n_s16(r6, 27146 / 2), r2);
+		t62 = vqsubq_s16(vqdmulhq_n_s16(r2, 27146 / 2), r6);
+		s04 = vqaddq_s16(r4, r0);
+		d04 = vqsubq_s16(r0, r4);
+	}
+	const int16x8_t b0 = vqaddq_s16(vqaddq_s16(t35, t71), half);
+	const int16x8_t b3 = vqaddq_s16(t17, t53);
+	const int16x8_t u = vqsubq_s16(t71, t35);
+	const int16x8_t v = vqaddq_s16(vqsubq_s16(t17, t53), half);
+	const int16x8_t p = vqaddq_s16(u, v), q = vqsubq_s16(u, v);
+	const int16x8_t b1 = vorrq_s16(vqaddq_s16(p, VMX_MulHiOdd(p, -19195)), half);
+	const int16x8_t b2 = vorrq_s16(vqaddq_s16(VMX_MulHiOdd(q, -19195), q), half);
+
+	const int16x8_t round = vdupq_n_s16(Is16 ? IRND_INV_COL10 : IRND_INV_COL), corr = vdupq_n_s16(Is16 ? IRND_INV_CORR10 : IRND_INV_CORR);
+	const int16x8_t a0 = vqaddq_s16(vqaddq_s16(s04, t26), round);
+	const int16x8_t a1 = vqaddq_s16(vqaddq_s16(d04, t62), round);
+	const int16x8_t a2 = vqaddq_s16(vqsubq_s16(d04, t62), corr);
+	const int16x8_t a3 = vqaddq_s16(vqsubq_s16(s04, t26), corr);
+	const int16x8_t rows[8] = { vqaddq_s16(b0, a0), vqaddq_s16(a1, b1), vqaddq_s16(a2, b2), vqaddq_s16(b3, a3),
+		vqsubq_s16(a3, b3), vqsubq_s16(a2, b2), vqsubq_s16(a1, b1), vqsubq_s16(a0, b0) };
+	const int16x8_t add = vdupq_n_s16(addVal);
+	for (int i = 0; i < 8; i++, dst += stride)
+	{
+		const int16x8_t x = vqaddq_s16(vshrq_n_s16(rows[i], shiftCol), add);
+		if (Is16) vst1q_s16((int16_t*)dst, vshlq_n_s16(vmaxq_s16(vminq_s16(x, vdupq_n_s16(1023)), vdupq_n_s16(0)), 6));
+		else vst1_u8(dst, vqmovun_s16(x));
+	}
+}
+
+// One block in zigzag order, for callers outside the decode loops.
+template <bool Is16>
+static void VMX_IdctZigZag(const short* src, const unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	alignas(16) short coef[64];
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
+	bool corner = true;
+	for (unsigned int i = 0; i < 64; i++)
+	{
+		coef[kScanTransposed[i]] = src[i];
+		if (src[i] && i >= kCornerCoefs) corner = false;
+	}
+	if (corner) VMX_IDCT_8X8_NEON<Is16, true>(coef, matrixT, dst, stride, addVal);
+	else VMX_IDCT_8X8_NEON<Is16, false>(coef, matrixT, dst, stride, addVal);
+}
+
+void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	VMX_IdctZigZag<false>(src, matrix, dst, stride, addVal);
+}
+
+void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	VMX_IdctZigZag<true>(src, matrix, dst, stride, addVal);
+}
+
+//===========================
+//Bit reader for the decode loops
+//===========================
+//
+// The unread bits sit at the top of Bits. Refill is branchless and leaves at least 56 valid bits, which
+// covers four lookups or any single escape code. Same scheme as the AVX2 decoder.
+struct VMX_BitReader
+{
+	const BYTE* Pos;	//next byte to load
+	uint64_t Bits;
+	uint32_t Left;		//valid bits in Bits, at most 63 after a refill
+
+	VMX_FORCEINLINE explicit VMX_BitReader(const VMX_SLICE_DATA& d)
+	{
+		const uint32_t consumed = (uint32_t)(VMX_BITSSIZE - d.BitsLeft);
+		Pos = d.StreamPos + (consumed >> 3);
+		Bits = 0;
+		Left = 0;
+		Refill();
+		Skip(consumed & 7U);
+	}
+	VMX_FORCEINLINE void Refill()
+	{
+		uint64_t next;
+		memcpy(&next, Pos, sizeof(next));
+		Bits |= VMX_BUFFERSWAP(next) >> Left;
+		Pos += (63U - Left) >> 3;
+		Left |= 56U;
+	}
+	VMX_FORCEINLINE void Skip(uint32_t n)
+	{
+		Bits <<= n;
+		Left -= n;
+	}
+	// Exp-Golomb payload after its marker bits: bc zeros, then bc + 2 bits. Valid codes have bc <= 16; the
+	// limit keeps corrupt streams inside the loaded bits.
+	VMX_FORCEINLINE uint32_t Golomb(uint32_t marker)
+	{
+		const uint64_t rem = Bits << marker;
+		uint32_t bc = (uint32_t)__lzcnt64(rem);
+		if (bc > 24U) bc = 24U;
+		const uint32_t val = (uint32_t)((rem << bc) >> (62U - bc));
+		Skip(marker + bc + bc + 2U);
+		return val;
+	}
+	// Moves to the byte boundary where the next plane starts, giving back any zero code read past this plane.
+	VMX_FORCEINLINE void Finish(VMX_SLICE_DATA& d, buffer_t terms) const
+	{
+		const uint32_t rewind = (terms > 0 && terms < 64) ? (uint32_t)GolombZeroCodeLut[terms].length : 0U;
+		const BYTE* next = Pos - ((Left + rewind) >> 3);
+		if (next < d.Stream) next = d.Stream;
+		d.StreamPos = const_cast<BYTE*>(next);
+		d.BitsLeft = VMX_BITSSIZE;
+		memcpy(&d.TempRead, d.StreamPos, sizeof(buffer_t));
+		d.TempRead = VMX_BUFFERSWAP(d.TempRead);
+	}
+};
+
+// Reads symbols until the block is complete. Returns the zigzag index of the last coefficient stored.
+static VMX_FORCEINLINE buffer_t VMX_ReadAcBlock(VMX_BitReader& ac, buffer_t& terms, short* coef)
+{
+	buffer_t last = 0;
+	while (terms < 64)
+	{
+		ac.Refill();
+		for (int n = 0; n < 4 && terms < 64; n++)
+		{
+			const GolombLookup l = GolombLookupLut[ac.Bits >> 52];
+			if (!l.length)
+			{
+				ac.Refill();
+				if ((int64_t)ac.Bits >= 0)
+				{
+					const uint32_t val = ac.Golomb(1);
+					last = terms;
+					coef[kScanTransposed[terms]] = (short)GetIntFrom2MagSign(((int)val - 1));
+					terms++;
+				}
+				else if ((int64_t)(ac.Bits << 1) < 0)
+				{
+					ac.Skip(2);
+					terms++;
+				}
+				else
+				{
+					terms += ac.Golomb(2);
+				}
+				break;
+			}
+			ac.Skip(l.length);
+			last = terms;
+			coef[kScanTransposed[terms]] = l.value;
+			terms += l.zeros;
+		}
+	}
+	return last;
+}
+
+// DC difference: "1x" is zero, otherwise one Exp-Golomb code. No data-dependent branches.
+static VMX_FORCEINLINE int VMX_ReadDc(VMX_BitReader& dc)
+{
+	dc.Refill();
+	const bool zero = (int64_t)dc.Bits < 0;
+	const uint64_t rem = dc.Bits << 1;
+	uint32_t bc = (uint32_t)__lzcnt64(rem);
+	if (bc > 24U) bc = 24U;
+	const int val = (int)((rem << bc) >> (62U - bc));
+	dc.Skip(zero ? 2U : 3U + bc + bc);
+	const int sign = (val & 1) - 1, mag = val >> 1;
+	return zero ? 0 : (mag ^ sign) - sign;
+}
+
 void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
-
 	VMX_PLANE plane = *pPlane;
 
 	int height = VMX_SLICE_HEIGHT;
@@ -832,92 +1073,36 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 
 	int dcshift = instance->DCShift;
 
-	VMX_SLICE_DATA dataDC = s->DC;
-	VMX_SLICE_DATA dataAC = s->AC;
+	VMX_BitReader dc(s->DC), ac(s->AC);
 	short* TempBlock = s->TempBlock;
-	short* TempBlock2 = s->TempBlock2;
 
 	unsigned short* matrix = instance->DecodeMatrix;
-
-	int validCount = 0;
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 8)
 		{
-			memset(TempBlock2, 0, 128);
-			//Decode 64 values		
-			validCount = 0;
-			if (termsToDecode < 64)
+			const bool hasAc = termsToDecode < 64;
+			buffer_t last = 0;
+			if (hasAc)
 			{
-				validCount = 1;
-			}
-			while (termsToDecode < 64)
-			{
-				GolombLookup l = GolombLookupLut[(dataAC.TempRead >> (dataAC.BitsLeft - 12)) & 0xFFF];
-				if (l.length)
-				{
-					dataAC.BitsLeft -= l.length;
-					TempBlock2[termsToDecode] = l.value;
-					termsToDecode += l.zeros;
-				}
-				else {
-					bc = 0;
-					GETBITB(dataAC, b);
-					if (b)
-					{
-						GETBITB(dataAC, b);
-						if (b)
-						{
-							termsToDecode++;
-						}
-						else {
-							GETZEROSB(dataAC, bc);
-							RELOADBITS(dataAC);
-							bc += 2;
-							GETBITSB(dataAC, bc, val);
-							termsToDecode += val;
-							bc = 0;
-						}
-					}
-					else {
-						GETZEROSB(dataAC, bc);
-						RELOADBITS(dataAC);
-						bc += 2;
-						GETBITSB(dataAC, bc, val);
-						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
-						termsToDecode++;
-					}
-				}
-
-				RELOADBITS(dataAC);
+				memset(TempBlock, 0, 128);
+				last = VMX_ReadAcBlock(ac, termsToDecode, TempBlock);
 			}
 			termsToDecode -= 64;
 
-			//Read DC
-			GETBIT(dataDC, b);
-			if (b)
+			dcPred = (short)(dcPred + (short)(VMX_ReadDc(dc) * (1 << dcshift)));
+
+			if (hasAc)
 			{
-				GETBIT(dataDC, b);
+				TempBlock[0] = (short)dcPred;
+				if (last < kCornerCoefs) VMX_IDCT_8X8_NEON<false, true>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
+				else VMX_IDCT_8X8_NEON<false, false>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
 			}
 			else {
-				GETZEROS(dataDC, bc);
-				bc += 2;
-				GETBITS(dataDC, bc, val);
-				TempBlock2[0] = GetIntFrom2MagSign((val - 1));
-				TempBlock2[0] = static_cast<short>(static_cast<int>(TempBlock2[0]) * (1 << dcshift));
-			}
-
-			TempBlock = TempBlock2;
-			TempBlock[0] += dcPred;
-			dcPred = TempBlock[0];
-
-			if (validCount)
-			{
-				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlock, matrix, (BYTE*)pDst, stride, shift);
-			}
-			else {
-				VMX_BROADCAST_DC_8X8_128(TempBlock[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_128((short)dcPred, (BYTE*)pDst, stride, shift);
 			}
 
 			pDst += 8;
@@ -926,20 +1111,38 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 
 	}
 
-	REWINDOVERREAD(dataAC);
+	ac.Finish(s->AC, termsToDecode);
+	dc.Finish(s->DC, 0);
+}
 
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
-	s->AC = dataAC;
-	s->DC = dataDC;
+// Output rows of VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16 for blocks without AC coefficients. The 10-bit
+// transform does not reduce to one broadcast value (its rounding differs by row), but every row is flat
+// and only the low 12 bits of the DC matter, because dequantization is a 16-bit multiply by 16.
+struct VMX_DcRows16
+{
+	alignas(64) unsigned short rows[4096][8];
+	explicit VMX_DcRows16(short addVal)
+	{
+		alignas(64) short coeff[64] = {};
+		alignas(64) unsigned short matrix[64] = { 16 };
+		alignas(64) unsigned short dst[64];
+		for (int dc = 0; dc < 4096; dc++)
+		{
+			coeff[0] = (short)dc;
+			VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(coeff, matrix, (BYTE*)dst, 16, addVal);
+			for (int y = 0; y < 8; y++) rows[dc][y] = dst[8 * y];
+		}
+	}
+};
+static const VMX_DcRows16& VMX_GetDcRows16(bool luma)
+{
+	static const VMX_DcRows16 chromaRows(0);
+	static const VMX_DcRows16 lumaRows(512);
+	return luma ? lumaRows : chromaRows;
 }
 
 void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
-
 	VMX_PLANE plane = *pPlane;
 
 	int height = VMX_SLICE_HEIGHT;
@@ -955,93 +1158,40 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 	int dcshift = instance->DCShift;
 
-	VMX_SLICE_DATA dataDC = s->DC;
-	VMX_SLICE_DATA dataAC = s->AC;
+	VMX_BitReader dc(s->DC), ac(s->AC);
 	short* TempBlock = s->TempBlock;
-	short* TempBlock2 = s->TempBlock2;
 
 	unsigned short* matrix = instance->DecodeMatrix;
-
-	int validCount = 0;
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
+	const VMX_DcRows16* dcRows = matrix[0] == 16 ? &VMX_GetDcRows16(shift != 0) : nullptr;
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
-			memset(TempBlock2, 0, 128);
-			//Decode 64 values		
-			validCount = 0;
-			if (termsToDecode < 64)
+			const bool hasAc = termsToDecode < 64;
+			buffer_t last = 0;
+			if (hasAc)
 			{
-				validCount = 1;
-			}
-			while (termsToDecode < 64)
-			{
-				GolombLookup l = GolombLookupLut[(dataAC.TempRead >> (dataAC.BitsLeft - 12)) & 0xFFF];
-				if (l.length)
-				{
-					dataAC.BitsLeft -= l.length;
-					TempBlock2[termsToDecode] = l.value;
-					termsToDecode += l.zeros;
-				}
-				else {
-					bc = 0;
-					GETBITB(dataAC, b);
-					if (b)
-					{
-						GETBITB(dataAC, b);
-						if (b)
-						{
-							termsToDecode++;
-						}
-						else {
-							GETZEROSB(dataAC, bc);
-							RELOADBITS(dataAC);
-							bc += 2;
-							GETBITSB(dataAC, bc, val);
-							termsToDecode += val;
-							bc = 0;
-						}
-					}
-					else {
-						GETZEROSB(dataAC, bc);
-						RELOADBITS(dataAC);
-						bc += 2;
-						GETBITSB(dataAC, bc, val);
-						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
-						termsToDecode++;
-					}
-				}
-
-				RELOADBITS(dataAC);
+				memset(TempBlock, 0, 128);
+				last = VMX_ReadAcBlock(ac, termsToDecode, TempBlock);
 			}
 			termsToDecode -= 64;
 
-			//Read DC
-			GETBIT(dataDC, b);
-			if (b)
-			{
-				GETBIT(dataDC, b);
-			}
-			else {
-				GETZEROS(dataDC, bc);
-				bc += 2;
-				GETBITS(dataDC, bc, val);
-				TempBlock2[0] = GetIntFrom2MagSign((val - 1));
-				TempBlock2[0] = static_cast<short>(static_cast<int>(TempBlock2[0]) * (1 << dcshift));
-			}
+			dcPred = (short)(dcPred + (short)(VMX_ReadDc(dc) * (1 << dcshift)));
 
-			TempBlock = TempBlock2;
-			TempBlock[0] += dcPred;
-			dcPred = TempBlock[0];
-
-			validCount = 1;
-			if (validCount)
+			if (!hasAc && dcRows)
 			{
-				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(TempBlock, matrix, (BYTE*)pDst, stride, shift);
+				const unsigned short* r = dcRows->rows[(unsigned short)dcPred & 4095];
+				for (int i = 0; i < 8; i++) vst1q_u16((uint16_t*)(pDst + i * stride), vdupq_n_u16(r[i]));
 			}
-			else {
-				VMX_BROADCAST_DC_8X8_128_16(TempBlock[0], (BYTE*)pDst, stride, shift);
+			else
+			{
+				if (!hasAc) memset(TempBlock, 0, 128);
+				TempBlock[0] = (short)dcPred;
+				if (last < kCornerCoefs) VMX_IDCT_8X8_NEON<true, true>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
+				else VMX_IDCT_8X8_NEON<true, false>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
 			}
 
 			pDst += 16;
@@ -1050,12 +1200,8 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 	}
 
-	REWINDOVERREAD(dataAC);
-
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
-	s->AC = dataAC;
-	s->DC = dataDC;
+	ac.Finish(s->AC, termsToDecode);
+	dc.Finish(s->DC, 0);
 }
 
 void VMX_DecodePlanePreviewInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -1600,151 +1746,6 @@ inline void GetIntFrom2MagSignMinus1V_128(__m128i* input)
 	__m128i b = _mm_mullo_epi16(x, mask);
 	*input = _mm_subs_epi16(a, b);
 }
-
-//===========================
-//Native NEON inverse DCT
-//===========================
-// Bit-exact port of the SSE2 AP-922 IDCT used on x86 (VMX_ZIG_INVQUANTIZE_IDCT_8X8_128 in
-// vmxcodec_x86.cpp). Every step keeps the x86 arithmetic: 16-bit wrapping dequantize, 32-bit
-// wrapping row sums, saturating 16-bit column pass, and mulhi via vqdmulh where the constant is
-// even (exact, as the doubled product of an even constant can never saturate).
-
-// Byte indices for the inverse zigzag. Rows 0..7 pick from src[0..31], rows 8..15 from src[32..63];
-// 255 leaves the byte to the other half (vqtbl4 writes 0, vqtbx4 keeps it).
-alignas(16) static const uint8_t kInvZigZag[16][16] = {
-	{ 0, 1, 2, 3, 10, 11, 12, 13, 28, 29, 30, 31, 54, 55, 56, 57 },
-	{ 4, 5, 8, 9, 14, 15, 26, 27, 32, 33, 52, 53, 58, 59, 255, 255 },
-	{ 6, 7, 16, 17, 24, 25, 34, 35, 50, 51, 60, 61, 255, 255, 255, 255 },
-	{ 18, 19, 22, 23, 36, 37, 48, 49, 62, 63, 255, 255, 255, 255, 255, 255 },
-	{ 20, 21, 38, 39, 46, 47, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 40, 41, 44, 45, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 42, 43, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 20, 21 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 18, 19, 22, 23 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 16, 17, 24, 25, 42, 43 },
-	{ 255, 255, 255, 255, 255, 255, 0, 1, 14, 15, 26, 27, 40, 41, 44, 45 },
-	{ 255, 255, 255, 255, 2, 3, 12, 13, 28, 29, 38, 39, 46, 47, 56, 57 },
-	{ 255, 255, 4, 5, 10, 11, 30, 31, 36, 37, 48, 49, 54, 55, 58, 59 },
-	{ 6, 7, 8, 9, 32, 33, 34, 35, 50, 51, 52, 53, 60, 61, 62, 63 },
-};
-
-// mulhi_epi16 for an odd constant: the high halves of the full 32-bit products.
-static inline int16x8_t VMX_IdctMulHi(int16x8_t a, int16x8_t c)
-{
-	int32x4_t lo = vmull_s16(vget_low_s16(a), vget_low_s16(c));
-	int32x4_t hi = vmull_high_s16(a, c);
-	return vuzp2q_s16(vreinterpretq_s16_s32(lo), vreinterpretq_s16_s32(hi));
-}
-
-// One row of the row pass. The SSE code pairs (x0,x2), (x4,x6), (x1,x3), (x5,x7) with
-// _mm_madd_epi16 against T[0..7], T[8..15], T[16..23], T[24..31]; vld2 splits each block of
-// 8 constants into the multipliers of the first and second element of the pair.
-template <int Shift>
-static inline int16x8_t VMX_IdctRow(int16x8_t x, const short* T, int32x4_t rnd)
-{
-	int16x4x2_t t0 = vld2_s16(T);
-	int16x4x2_t t8 = vld2_s16(T + 8);
-	int16x4x2_t t16 = vld2_s16(T + 16);
-	int16x4x2_t t24 = vld2_s16(T + 24);
-	int32x4_t e = vmlal_laneq_s16(rnd, t0.val[0], x, 0);
-	e = vmlal_laneq_s16(e, t0.val[1], x, 2);
-	e = vmlal_laneq_s16(e, t8.val[0], x, 4);
-	e = vmlal_laneq_s16(e, t8.val[1], x, 6);
-	int32x4_t o = vmull_laneq_s16(t16.val[0], x, 1);
-	o = vmlal_laneq_s16(o, t16.val[1], x, 3);
-	o = vmlal_laneq_s16(o, t24.val[0], x, 5);
-	o = vmlal_laneq_s16(o, t24.val[1], x, 7);
-	int16x4_t lo = vqshrn_n_s32(vaddq_s32(e, o), Shift);
-	int16x4_t hi = vrev64_s16(vqshrn_n_s32(vsubq_s32(e, o), Shift));
-	return vcombine_s16(lo, hi);
-}
-
-// Inverse zigzag, dequantize, row pass and column pass. out[] holds the 8 output rows after the
-// addVal offset, before the final clamp.
-template <int DequantShift, int ShiftRow, int ShiftCol>
-static inline void VMX_IDCT_8X8_NEON(const short* src, const unsigned short* matrix, short addVal,
-	short rndRow, short rndCol, short rndCorr, int16x8_t* out)
-{
-	const int8_t* s8 = (const int8_t*)src;
-	int8x16x4_t lo = { { vld1q_s8(s8), vld1q_s8(s8 + 16), vld1q_s8(s8 + 32), vld1q_s8(s8 + 48) } };
-	int8x16x4_t hi = { { vld1q_s8(s8 + 64), vld1q_s8(s8 + 80), vld1q_s8(s8 + 96), vld1q_s8(s8 + 112) } };
-	int16x8_t a[8];
-	a[0] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kInvZigZag[0])));
-	for (int r = 1; r < 7; r++)
-		a[r] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kInvZigZag[r])), hi, vld1q_u8(kInvZigZag[r + 8])));
-	a[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kInvZigZag[15])));
-
-	const int16_t* m = (const int16_t*)matrix;
-	for (int r = 0; r < 8; r++)
-		a[r] = vshrq_n_s16(vmulq_s16(a[r], vld1q_s16(m + 8 * r)), DequantShift);
-
-	// Row pass. The rounding term sits in the low half of each 32-bit lane of round_inv_row.
-	const int32x4_t rnd = vdupq_n_s32(rndRow);
-	int16x8_t row0 = VMX_IdctRow<ShiftRow>(a[0], tab_i_04_128, rnd);
-	int16x8_t row2 = VMX_IdctRow<ShiftRow>(a[2], tab_i_26_128, rnd);
-	int16x8_t row4 = VMX_IdctRow<ShiftRow>(a[4], tab_i_04_128, rnd);
-	int16x8_t row6 = VMX_IdctRow<ShiftRow>(a[6], tab_i_26_128, rnd);
-	int16x8_t row3 = VMX_IdctRow<ShiftRow>(a[3], tab_i_35_128, rnd);
-	int16x8_t row1 = VMX_IdctRow<ShiftRow>(a[1], tab_i_17_128, rnd);
-	int16x8_t row5 = VMX_IdctRow<ShiftRow>(a[5], tab_i_35_128, rnd);
-	int16x8_t row7 = VMX_IdctRow<ShiftRow>(a[7], tab_i_17_128, rnd);
-
-	// Column pass, in the same order of operations as the SSE code.
-	const int16x8_t one = vdupq_n_s16(1);
-	const int16x8_t cos4 = vdupq_n_s16(-19195);
-	int16x8_t t3r5 = vqaddq_s16(vqaddq_s16(vqdmulhq_n_s16(row5, -21746 / 2), row5), row3); // mh(r5)+r5+r3
-	int16x8_t t3r3 = vqaddq_s16(vqdmulhq_n_s16(row3, -21746 / 2), row3);                    // mh(r3)+r3
-	int16x8_t d53 = vqsubq_s16(row5, t3r3);
-	int16x8_t t1r7 = vqaddq_s16(vqdmulhq_n_s16(row7, 13036 / 2), row1);                     // mh(r7)+r1
-	int16x8_t t1r1 = vqsubq_s16(vqdmulhq_n_s16(row1, 13036 / 2), row7);                     // mh(r1)-r7
-	int16x8_t t2r6 = vqaddq_s16(vqdmulhq_n_s16(row6, 27146 / 2), row2);                     // mh(r6)+r2
-	int16x8_t t2r2 = vqsubq_s16(vqdmulhq_n_s16(row2, 27146 / 2), row6);                     // mh(r2)-r6
-
-	int16x8_t temp7 = vqaddq_s16(vqaddq_s16(t3r5, t1r7), one);
-	int16x8_t b4 = vqsubq_s16(t1r7, t3r5);
-	int16x8_t b5 = vqaddq_s16(vqsubq_s16(t1r1, d53), one);
-	int16x8_t temp3 = vqaddq_s16(t1r1, d53);
-	int16x8_t s45 = vqaddq_s16(b4, b5);
-	int16x8_t d45 = vqsubq_s16(b4, b5);
-	int16x8_t c4 = vorrq_s16(vqaddq_s16(s45, VMX_IdctMulHi(cos4, s45)), one);
-	int16x8_t c0 = vorrq_s16(vqaddq_s16(VMX_IdctMulHi(cos4, d45), d45), one);
-
-	int16x8_t s04 = vqaddq_s16(row4, row0);
-	int16x8_t d04 = vqsubq_s16(row0, row4);
-	int16x8_t e5 = vqaddq_s16(vqaddq_s16(s04, t2r6), vdupq_n_s16(rndCol));
-	int16x8_t e2 = vqaddq_s16(vqsubq_s16(s04, t2r6), vdupq_n_s16(rndCorr));
-	int16x8_t e6 = vqaddq_s16(vqaddq_s16(d04, t2r2), vdupq_n_s16(rndCol));
-	int16x8_t e1 = vqaddq_s16(vqsubq_s16(d04, t2r2), vdupq_n_s16(rndCorr));
-
-	const int16x8_t vadd = vdupq_n_s16(addVal);
-	out[0] = vqaddq_s16(vshrq_n_s16(vqaddq_s16(temp7, e5), ShiftCol), vadd);
-	out[1] = vqaddq_s16(vshrq_n_s16(vqaddq_s16(e6, c4), ShiftCol), vadd);
-	out[2] = vqaddq_s16(vshrq_n_s16(vqaddq_s16(e1, c0), ShiftCol), vadd);
-	out[3] = vqaddq_s16(vshrq_n_s16(vqaddq_s16(temp3, e2), ShiftCol), vadd);
-	out[4] = vqaddq_s16(vshrq_n_s16(vqsubq_s16(e2, temp3), ShiftCol), vadd);
-	out[5] = vqaddq_s16(vshrq_n_s16(vqsubq_s16(e1, c0), ShiftCol), vadd);
-	out[6] = vqaddq_s16(vshrq_n_s16(vqsubq_s16(e6, c4), ShiftCol), vadd);
-	out[7] = vqaddq_s16(vshrq_n_s16(vqsubq_s16(e5, temp7), ShiftCol), vadd);
-}
-
-void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
-	int16x8_t o[8];
-	VMX_IDCT_8X8_NEON<4, SHIFT_INV_ROW, SHIFT_INV_COL>(src, matrix, addVal, IRND_INV_ROW, IRND_INV_COL, IRND_INV_CORR, o);
-	for (int r = 0; r < 8; r++)
-		vst1_u8(dst + r * stride, vqmovun_s16(o[r]));
-}
-
-void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
-	int16x8_t o[8];
-	VMX_IDCT_8X8_NEON<2, SHIFT_INV_ROW10, SHIFT_INV_COL10>(src, matrix, addVal, IRND_INV_ROW10, IRND_INV_COL10, IRND_INV_CORR10, o);
-	const int16x8_t mmax = vdupq_n_s16(1023);
-	const int16x8_t mmin = vdupq_n_s16(0);
-	for (int r = 0; r < 8; r++)
-		vst1q_s16((int16_t*)(dst + r * stride), vshlq_n_s16(vmaxq_s16(vminq_s16(o[r], mmax), mmin), 6));
-}
-
 
 void VMX_BROADCAST_DC_8X8_128(short src, BYTE* dst, int stride, short addVal)
 {
