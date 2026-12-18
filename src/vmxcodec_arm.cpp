@@ -1227,6 +1227,26 @@ void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* 
 	*out7 = in7;
 }
 
+// Bit i set where coefficient i of the 8x8 block is nonzero. Same result as the SSE
+// packs + cmpeq + movemask sequence (a saturating pack keeps nonzero values nonzero),
+// in about half the instructions: narrow the per-lane tests to bytes, weight each byte
+// by its bit, and fold with three pairwise adds.
+static inline uint64_t VMX_NonZeroMask64(__m128i a0, __m128i a1, __m128i a2, __m128i a3, __m128i a4, __m128i a5, __m128i a6, __m128i a7)
+{
+	static const uint8_t kBit[16] = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
+	const uint8x16_t w = vld1q_u8(kBit);
+#define VMX_NZ16(x, y) vandq_u8(vcombine_u8(vmovn_u16(vtstq_s16(vreinterpretq_s16_m128i(x), vreinterpretq_s16_m128i(x))), \
+	vmovn_u16(vtstq_s16(vreinterpretq_s16_m128i(y), vreinterpretq_s16_m128i(y)))), w)
+	uint8x16_t n0 = VMX_NZ16(a0, a1);
+	uint8x16_t n1 = VMX_NZ16(a2, a3);
+	uint8x16_t n2 = VMX_NZ16(a4, a5);
+	uint8x16_t n3 = VMX_NZ16(a6, a7);
+#undef VMX_NZ16
+	uint8x16_t s = vpaddq_u8(vpaddq_u8(n0, n1), vpaddq_u8(n2, n3));
+	s = vpaddq_u8(s, s);
+	return vgetq_lane_u64(vreinterpretq_u64_u8(s), 0);
+}
+
 void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -1247,7 +1267,6 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	VMX_SLICE_DATA dataAC = s->AC;
 	short* TempBlock = s->TempBlock;
 
-	__m128i zo = _mm_setzero_si128();
 
 	int dcshift = instance->DCShift;
 	int dcround = 0;
@@ -1275,22 +1294,8 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 			dc += dcround;
 			dc >>= dcshift;
 
-			__m128i b0, b2, b4, b6;
-			b0 = _mm_packs_epi16(a0, a1);
-			b2 = _mm_packs_epi16(a2, a3);
-			b4 = _mm_packs_epi16(a4, a5);
-			b6 = _mm_packs_epi16(a6, a7);
-
-			b0 = _mm_cmpeq_epi8(b0, zo);
-			b2 = _mm_cmpeq_epi8(b2, zo);
-			b4 = _mm_cmpeq_epi8(b4, zo);
-			b6 = _mm_cmpeq_epi8(b6, zo);
-
-			mIndex = (uint64_t)(_mm_movemask_epi8(b0) | 1); //clear first bit always
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b2)) << 16;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b4)) << 32;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b6)) << 48;
-			mIndex = ~mIndex;
+			//One bit per nonzero AC coefficient, in zigzag order (the DC bit is always clear).
+			mIndex = VMX_NonZeroMask64(a0, a1, a2, a3, a4, a5, a6, a7) & ~1ULL;
 
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
@@ -1391,7 +1396,6 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	VMX_SLICE_DATA dataAC = s->AC;
 	short* TempBlock = s->TempBlock;
 
-	__m128i zo = _mm_setzero_si128();
 
 	int dcshift = instance->DCShift;
 	int dcround = 0;
@@ -1419,22 +1423,8 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			dc += dcround;
 			dc >>= dcshift;
 
-			__m128i b0, b2, b4, b6;
-			b0 = _mm_packs_epi16(a0, a1);
-			b2 = _mm_packs_epi16(a2, a3);
-			b4 = _mm_packs_epi16(a4, a5);
-			b6 = _mm_packs_epi16(a6, a7);
-
-			b0 = _mm_cmpeq_epi8(b0, zo);
-			b2 = _mm_cmpeq_epi8(b2, zo);
-			b4 = _mm_cmpeq_epi8(b4, zo);
-			b6 = _mm_cmpeq_epi8(b6, zo);
-
-			mIndex = (uint64_t)(_mm_movemask_epi8(b0) | 1); //clear first bit always
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b2)) << 16;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b4)) << 32;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b6)) << 48;
-			mIndex = ~mIndex;
+			//One bit per nonzero AC coefficient, in zigzag order (the DC bit is always clear).
+			mIndex = VMX_NonZeroMask64(a0, a1, a2, a3, a4, a5, a6, a7) & ~1ULL;
 
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
