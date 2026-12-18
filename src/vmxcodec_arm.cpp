@@ -142,27 +142,29 @@ alignas(16) static const int16_t kFdctRowConst[7][8] = {
 	{ 4520, 6270, 5906, 5315, 4520, 5315, 5906, 6270 }, // c7
 };
 
-// Zigzag as byte indices into the 8 row-major coefficient rows: the first 8
-// entries index rows 0-3 (bytes 0-63), the last 8 rows 4-7; 255 selects nothing.
+// Zigzag as byte indices into the 8 coefficient vectors of the transposed
+// layout the row pass leaves (vector c holds column c, lane r holds row r):
+// the first 8 entries index vectors 0-3 (bytes 0-63), the last 8 vectors 4-7;
+// 255 selects nothing.
 alignas(16) static const uint8_t kZigZag[16][16] = {
 	// kZigZagLo
-	{ 0, 1, 2, 3, 16, 17, 32, 33, 18, 19, 4, 5, 6, 7, 20, 21 },
-	{ 34, 35, 48, 49, 255, 255, 50, 51, 36, 37, 22, 23, 8, 9, 10, 11 },
-	{ 24, 25, 38, 39, 52, 53, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 54, 55, 40, 41, 26, 27, 12, 13, 14, 15, 28, 29, 42, 43, 56, 57 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 58, 59, 44, 45, 30, 31, 46, 47, 60, 61, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 63, 255, 255, 255, 255 },
+	{ 0, 1, 16, 17, 2, 3, 4, 5, 18, 19, 32, 33, 48, 49, 34, 35 },
+	{ 20, 21, 6, 7, 8, 9, 22, 23, 36, 37, 50, 51, 255, 255, 255, 255 },
+	{ 255, 255, 52, 53, 38, 39, 24, 25, 10, 11, 12, 13, 26, 27, 40, 41 },
+	{ 54, 55, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 56, 57, 42, 43, 28, 29, 14, 15, 30, 31, 44, 45, 58, 59, 255, 255 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 60, 61 },
+	{ 46, 47, 62, 63, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
 	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
 	// kZigZagHi
 	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 0, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 255, 255, 255, 255, 255, 255, 2, 3, 16, 17, 32, 33, 18, 19, 4, 5 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
-	{ 6, 7, 20, 21, 34, 35, 48, 49, 50, 51, 36, 37, 22, 23, 8, 9 },
-	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 10, 11, 24, 25, 38, 39 },
-	{ 52, 53, 54, 55, 40, 41, 26, 27, 12, 13, 255, 255, 14, 15, 28, 29 },
-	{ 42, 43, 56, 57, 58, 59, 44, 45, 30, 31, 46, 47, 60, 61, 62, 63 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 16, 17 },
+	{ 2, 3, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 255, 255, 4, 5, 18, 19, 32, 33, 48, 49, 34, 35, 20, 21, 6, 7 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 8, 9 },
+	{ 22, 23, 36, 37, 50, 51, 52, 53, 38, 39, 24, 25, 10, 11, 255, 255 },
+	{ 255, 255, 255, 255, 12, 13, 26, 27, 40, 41, 54, 55, 56, 57, 42, 43 },
+	{ 28, 29, 14, 15, 30, 31, 44, 45, 58, 59, 60, 61, 46, 47, 62, 63 },
 };
 
 static inline int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
@@ -200,13 +202,68 @@ static inline void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2,
 	r7 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b3), vreinterpretq_s64_s32(b7)));
 }
 
-// Quantize one row of 8 coefficients. matrix rows are 64 entries apart:
-// correction, reciprocal, scale.
-static inline int16x8_t VMX_FdctQuant(int16x8_t x, const unsigned short* matrix)
+// The quantizer matrix rearranged for the NEON kernel: the same three rows of
+// 64 (correction, reciprocal, scale), each transposed so that vector c of a
+// row holds column c of the 8x8 block, which is the layout the row pass
+// produces. The encoder's scale entries are powers of two (createReciprocal
+// builds them as 1 << n in 16 bits, which wraps to 0 for n >= 16), and
+// mulhi(t, 1 << n) == t >> (16 - n) exactly, while mulhi(t, 0) == 0 == t >> 16.
+// When every scale is such a value, the third row holds the shift count
+// n - 16 (or -16 for 0) so the kernel can use one shift instead of a
+// multiply-high.
+struct VMX_FdctMatrixNeon
+{
+	alignas(16) uint16_t m[192];
+	bool scaleIsShift;
+};
+
+static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
+{
+	bool shift = true;
+	for (int r = 0; r < 8; r++)
+	{
+		for (int c = 0; c < 8; c++)
+		{
+			const int src = r * 8 + c;
+			const int dst = c * 8 + r;
+			prep.m[dst] = matrix[src];
+			prep.m[dst + 64] = matrix[src + 64];
+			const unsigned int scale = matrix[src + 128];
+			if (scale & (scale - 1)) shift = false;
+		}
+	}
+	for (int r = 0; r < 8; r++)
+	{
+		for (int c = 0; c < 8; c++)
+		{
+			const unsigned int scale = matrix[r * 8 + c + 128];
+			uint16_t v = static_cast<uint16_t>(scale);
+			if (shift)
+			{
+				int n = -16;
+				if (scale)
+				{
+					n = 0;
+					while ((1u << n) != scale) n++;
+					n -= 16;
+				}
+				v = static_cast<uint16_t>(static_cast<int16_t>(n));
+			}
+			prep.m[c * 8 + r + 128] = v;
+		}
+	}
+	prep.scaleIsShift = shift;
+}
+
+// Quantize one vector of 8 coefficients. matrix rows are 64 entries apart:
+// correction, reciprocal, then scale (or the shift count that replaces it).
+template <bool ScaleIsShift>
+static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 {
 	int16x8_t b = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_s16(vabsq_s16(x)), vld1q_u16(matrix)));
 	b = VMX_MulHiU16(b, vld1q_u16(matrix + 64));
-	b = VMX_MulHiU16(b, vld1q_u16(matrix + 128));
+	if (ScaleIsShift) b = vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(b), vld1q_s16((const int16_t*)matrix + 128)));
+	else b = VMX_MulHiU16(b, vld1q_u16(matrix + 128));
 	return vmulq_s16(b, vmaxq_s16(vminq_s16(x, vdupq_n_s16(1)), vdupq_n_s16(-1)));
 }
 
@@ -228,9 +285,9 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 	return vaddhn_high_s32(vaddhn_s32(lo, round), hi, round);
 }
 
-template <int ShiftCol, int ShiftRow, int RoundRow>
+template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift>
 static inline void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
-	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const unsigned short* matrix, int16x8_t* out)
+	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
 {
 	static_assert(ShiftRow == 16, "vaddhn narrows by exactly 16 bits");
 
@@ -318,28 +375,26 @@ static inline void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16
 	int16x8_t y3 = VMX_FdctRowOut<true, true, true>(d0, c3, d1, c7, d2, c1, d3, c5, round);
 	int16x8_t y5 = VMX_FdctRowOut<true, false, false>(d0, c5, d1, c1, d2, c7, d3, c3, round);
 	int16x8_t y7 = VMX_FdctRowOut<true, false, true>(d0, c7, d1, c5, d2, c3, d3, c1, round);
-	VMX_Transpose8x8(y0, y1, y2, y3, y4, y5, y6, y7);
 
+	// Vector c now holds column c of the 8 rows (lane r = row r). Quantize and
+	// zigzag in this layout with the transposed matrix and zigzag tables, which
+	// saves transposing back.
 	// Quantize: sign(x) * mulhi(mulhi(|x| + corr, recip), scale).
-	y0 = VMX_FdctQuant(y0, matrix + 0);
-	y1 = VMX_FdctQuant(y1, matrix + 8);
-	y2 = VMX_FdctQuant(y2, matrix + 16);
-	y3 = VMX_FdctQuant(y3, matrix + 24);
-	y4 = VMX_FdctQuant(y4, matrix + 32);
-	y5 = VMX_FdctQuant(y5, matrix + 40);
-	y6 = VMX_FdctQuant(y6, matrix + 48);
-	y7 = VMX_FdctQuant(y7, matrix + 56);
+	y0 = VMX_FdctQuant<ScaleIsShift>(y0, matrix + 0);
+	y1 = VMX_FdctQuant<ScaleIsShift>(y1, matrix + 8);
+	y2 = VMX_FdctQuant<ScaleIsShift>(y2, matrix + 16);
+	y3 = VMX_FdctQuant<ScaleIsShift>(y3, matrix + 24);
+	y4 = VMX_FdctQuant<ScaleIsShift>(y4, matrix + 32);
+	y5 = VMX_FdctQuant<ScaleIsShift>(y5, matrix + 40);
+	y6 = VMX_FdctQuant<ScaleIsShift>(y6, matrix + 48);
+	y7 = VMX_FdctQuant<ScaleIsShift>(y7, matrix + 56);
 
 	// Zigzag.
 	int8x16x4_t lo = { { vreinterpretq_s8_s16(y0), vreinterpretq_s8_s16(y1), vreinterpretq_s8_s16(y2), vreinterpretq_s8_s16(y3) } };
 	int8x16x4_t hi = { { vreinterpretq_s8_s16(y4), vreinterpretq_s8_s16(y5), vreinterpretq_s8_s16(y6), vreinterpretq_s8_s16(y7) } };
 	out[0] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[0])));
-	out[1] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[1])), hi, vld1q_u8(kZigZag[9])));
-	out[2] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[2])), hi, vld1q_u8(kZigZag[10])));
-	out[3] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[3])));
-	out[4] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[12])));
-	out[5] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[5])), hi, vld1q_u8(kZigZag[13])));
-	out[6] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[6])), hi, vld1q_u8(kZigZag[14])));
+	for (int i = 1; i < 7; i++)
+		out[i] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[i])), hi, vld1q_u8(kZigZag[i + 8])));
 	out[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[15])));
 }
 
@@ -355,27 +410,47 @@ static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* 
 	*out7 = vreinterpretq_m128i_s16(o[7]);
 }
 
-//Forward DCT8x8 + Quantize + ZigZag
-void VMX_FDCT_8X8_QUANT_ZIG_128(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
+template <bool ScaleIsShift>
+static inline void VMX_FdctQuantZig8(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+{
 	const int16x8_t vadd = vdupq_n_s16(addVal);
 #define VMX_LOAD8(i) int16x8_t x##i = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src + (i) * stride))), vadd)
 	VMX_LOAD8(0); VMX_LOAD8(1); VMX_LOAD8(2); VMX_LOAD8(3); VMX_LOAD8(4); VMX_LOAD8(5); VMX_LOAD8(6); VMX_LOAD8(7);
 #undef VMX_LOAD8
 	int16x8_t o[8];
-	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL, SHIFT_FRW_ROW, RND_FRW_ROW>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
+	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL, SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
-//16-Bit Forward DCT8x8 + Quantize + ZigZag. Source is 16-bit unsigned values
-void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
+template <bool ScaleIsShift>
+static inline void VMX_FdctQuantZig16(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+{
 	const int16x8_t vadd = vdupq_n_s16(addVal);
 	//Shift down by 6 bits, as actual DCT range is between -512 and +512
 #define VMX_LOAD16(i) int16x8_t x##i = vqaddq_s16(vreinterpretq_s16_u16(vshrq_n_u16(vld1q_u16((const uint16_t*)(src + (i) * stride)), 6)), vadd)
 	VMX_LOAD16(0); VMX_LOAD16(1); VMX_LOAD16(2); VMX_LOAD16(3); VMX_LOAD16(4); VMX_LOAD16(5); VMX_LOAD16(6); VMX_LOAD16(7);
 #undef VMX_LOAD16
 	int16x8_t o[8];
-	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL10, SHIFT_FRW_ROW10, RND_FRW_ROW10>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
+	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL10, SHIFT_FRW_ROW10, RND_FRW_ROW10, ScaleIsShift>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
+}
+
+//Forward DCT8x8 + Quantize + ZigZag. The encode loops prepare the matrix once
+//per slice and call VMX_FdctQuantZig8 directly; this entry point prepares it
+//per call.
+void VMX_FDCT_8X8_QUANT_ZIG_128(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
+	VMX_FdctMatrixNeon prep;
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+	if (prep.scaleIsShift) VMX_FdctQuantZig8<true>(src, stride, prep.m, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+	else VMX_FdctQuantZig8<false>(src, stride, prep.m, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+}
+
+//16-Bit Forward DCT8x8 + Quantize + ZigZag. Source is 16-bit unsigned values
+void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
+	VMX_FdctMatrixNeon prep;
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+	if (prep.scaleIsShift) VMX_FdctQuantZig16<true>(src, stride, prep.m, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
+	else VMX_FdctQuantZig16<false>(src, stride, prep.m, addVal, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
 void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -406,7 +481,8 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	int addVal = 0;
 	if (plane.Index == 0 || plane.Index == 3) addVal = -128;
 
-	unsigned short* matrix = instance->EncodeMatrix;
+	VMX_FdctMatrixNeon fdctMatrix;
+	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
 
 	uint64_t nz;
 	short* pos = TempBlock;
@@ -419,7 +495,8 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 		for (int x = 0; x < stride; x += 8)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			if (fdctMatrix.scaleIsShift) VMX_FdctQuantZig8<true>(src, stride, fdctMatrix.m, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			else VMX_FdctQuantZig8<false>(src, stride, fdctMatrix.m, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 			src += 8;
 
 			dc = _mm_extract_epi16(a0, 0);
@@ -550,7 +627,8 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	int addVal = 0;
 	if (plane.Index == 0 || plane.Index == 3) addVal = -512;
 
-	unsigned short* matrix = instance->EncodeMatrix;
+	VMX_FdctMatrixNeon fdctMatrix;
+	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
 
 	uint64_t nz;
 	short* pos = TempBlock;
@@ -563,7 +641,8 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 		for (int x = 0; x < stride; x += 16)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128_16(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			if (fdctMatrix.scaleIsShift) VMX_FdctQuantZig16<true>(src, stride, fdctMatrix.m, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			else VMX_FdctQuantZig16<false>(src, stride, fdctMatrix.m, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 			src += 16;
 
 			dc = _mm_extract_epi16(a0, 0);
