@@ -161,6 +161,80 @@ int main()
 		ok &= ok2;
 	}
 
+	// 10-bit PA16 device buffer overflow fallback (reads back slot's own compact blocks, source replaced before Wait).
+	{
+		const uint32_t strideBytes = static_cast<uint32_t>(w) * 2u;
+		const size_t pa16Bytes = static_cast<size_t>(strideBytes) * h * 3u;
+		const int pa16MaxStream = static_cast<int>(pa16Bytes) + (2 << 20);
+		auto makePa16 = [&](unsigned seed) {
+			std::vector<BYTE> b(pa16Bytes);
+			uint32_t s = 0xCAFEBABEu + seed * 3571u;
+			for (size_t i = 0; i < pa16Bytes; i += 2)
+			{
+				s = s * 1664525u + 1013904223u;
+				uint16_t v = static_cast<uint16_t>((s >> 16) & 0xFFC0u);
+				b[i] = static_cast<BYTE>(v & 0xFFu);
+				b[i + 1] = static_cast<BYTE>(v >> 8);
+			}
+			return b;
+		};
+		std::vector<BYTE> paA = makePa16(1), paB = makePa16(2);
+		auto cpuPa16 = [&](const std::vector<BYTE>& f) {
+			VMX_INSTANCE* ref = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+			VMX_SetEncodingParameters(ref, 0, 0, 10, 0);
+			VMX_SetQuality(ref, 85);
+			VMX_EncodePA16(ref, const_cast<BYTE*>(f.data()), static_cast<int>(strideBytes), 0);
+			std::vector<BYTE> o(pa16MaxStream);
+			int len = VMX_SaveTo(ref, o.data(), pa16MaxStream);
+			o.resize(len > 0 ? len : 0);
+			VMX_Destroy(ref);
+			return o;
+		};
+		const std::vector<BYTE> refPaA = cpuPa16(paA), refPaB = cpuPa16(paB);
+		std::vector<BYTE> paOut(pa16MaxStream);
+
+		VMX_INSTANCE* enc = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_SetEncodingParameters(enc, 0, 0, 10, 0);
+		VMX_SetQuality(enc, 85);
+		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, true, 2, false);
+		VkDevice dev = VMX_VulkanGetDevice(vk);
+		VkBuffer stage = VK_NULL_HANDLE, devBuf = VK_NULL_HANDLE;
+		VkDeviceMemory stageMem = VK_NULL_HANDLE, devMem = VK_NULL_HANDLE;
+		bool ok3 = ring &&
+			VMX_VulkanCreateBuffer(vk, pa16Bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage, &stageMem) &&
+			VMX_VulkanCreateBuffer(vk, pa16Bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBuf, &devMem);
+		if (ok3)
+		{
+			void* sp = nullptr;
+			vkMapMemory(dev, stageMem, 0, pa16Bytes, 0, &sp);
+			auto upload = [&](const std::vector<BYTE>& f) {
+				memcpy(sp, f.data(), pa16Bytes);
+				VMX_VulkanCopyBufferSync(vk, stage, devBuf, pa16Bytes);
+			};
+			upload(paA);
+			ok3 = ok3 && VMX_VulkanEncodeRingSubmitP216DeviceBuffer(ring, enc, 0, devBuf, strideBytes);
+			ForceOverflow(ring, 0);
+			upload(paB);
+			VMX_VulkanTiming tm{};
+			int len = VMX_VulkanEncodeRingWait(ring, enc, 0, paOut.data(), pa16MaxStream, nullptr, &tm);
+			ok3 = ok3 && Same("PA16 device buffer overflow", paOut.data(), len, refPaA) && !tm.gpuEntropy;
+			ok3 = ok3 && VMX_VulkanEncodeRingSubmitP216DeviceBuffer(ring, enc, 0, devBuf, strideBytes);
+			len = VMX_VulkanEncodeRingWait(ring, enc, 0, paOut.data(), pa16MaxStream, nullptr, &tm);
+			ok3 = ok3 && Same("PA16 frame after fallback", paOut.data(), len, refPaB) && tm.gpuEntropy;
+			vkUnmapMemory(dev, stageMem);
+		}
+		VMX_VulkanDestroyEncodeRing(ring);
+		if (devBuf) vkDestroyBuffer(dev, devBuf, nullptr);
+		if (devMem) vkFreeMemory(dev, devMem, nullptr);
+		if (stage) vkDestroyBuffer(dev, stage, nullptr);
+		if (stageMem) vkFreeMemory(dev, stageMem, nullptr);
+		VMX_Destroy(enc);
+		if (ok3) printf("PASS %-32s %dx%d (PA16 frame A coded although buffer holds B)\n", "RingFallback_PA16_Device", w, h);
+		ok &= ok3;
+	}
+
 	VMX_VulkanDestroy(vk);
 	return ok ? 0 : 1;
 }
