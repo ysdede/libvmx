@@ -54,6 +54,7 @@ vmx_add_test(vmx_flat_block flat_block_test.cpp)
 vmx_add_test(vmx_api api_test.cpp)
 vmx_add_test(vmx_hybrid_compact hybrid_compact_test.cpp)
 vmx_add_test(vmx_golden golden.cpp)
+vmx_add_test(vmx_nv12_paths nv12_paths_test.cpp)
 vmx_add_test(vmx_long_run long_run_test.cpp)
 vmx_add_test(vmx_fuzz_load fuzz_load.cpp)
 
