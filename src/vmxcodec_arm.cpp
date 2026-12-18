@@ -202,6 +202,14 @@ static inline void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2,
 	r7 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b3), vreinterpretq_s64_s32(b7)));
 }
 
+// The FDCT is most of the encoder's time. Inlined into the encode loops, its constant loads
+// and output stores fold into the loop instead of a call that spills and reloads them.
+#if defined(_MSC_VER)
+#define VMX_NEON_INLINE __forceinline
+#else
+#define VMX_NEON_INLINE inline __attribute__((always_inline))
+#endif
+
 // The quantizer matrix rearranged for the NEON kernel: the same three rows of
 // 64 (correction, reciprocal, scale), each transposed so that vector c of a
 // row holds column c of the 8x8 block, which is the layout the row pass
@@ -240,13 +248,7 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 			uint16_t v = static_cast<uint16_t>(scale);
 			if (shift)
 			{
-				int n = -16;
-				if (scale)
-				{
-					n = 0;
-					while ((1u << n) != scale) n++;
-					n -= 16;
-				}
+				const int n = scale ? (int)_tzcnt_u64(scale) - 16 : -16;
 				v = static_cast<uint16_t>(static_cast<int16_t>(n));
 			}
 			prep.m[c * 8 + r + 128] = v;
@@ -286,7 +288,7 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 }
 
 template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift>
-static inline void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
+static VMX_NEON_INLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
 	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
 {
 	static_assert(ShiftRow == 16, "vaddhn narrows by exactly 16 bits");
@@ -411,7 +413,7 @@ static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* 
 }
 
 template <bool ScaleIsShift>
-static inline void VMX_FdctQuantZig8(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+static VMX_NEON_INLINE void VMX_FdctQuantZig8(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
 	const int16x8_t vadd = vdupq_n_s16(addVal);
 #define VMX_LOAD8(i) int16x8_t x##i = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src + (i) * stride))), vadd)
@@ -423,7 +425,7 @@ static inline void VMX_FdctQuantZig8(const BYTE* src, int stride, const uint16_t
 }
 
 template <bool ScaleIsShift>
-static inline void VMX_FdctQuantZig16(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+static VMX_NEON_INLINE void VMX_FdctQuantZig16(const BYTE* src, int stride, const uint16_t* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
 	const int16x8_t vadd = vdupq_n_s16(addVal);
 	//Shift down by 6 bits, as actual DCT range is between -512 and +512
