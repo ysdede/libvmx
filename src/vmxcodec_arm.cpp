@@ -435,6 +435,20 @@ static inline __attribute__((always_inline)) void VMX_FdctQuantZig16(const BYTE*
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
+// EncodeZerosSmall followed by EncodeValue(data, pos[0]) as one code: the zero-run code
+// shifted up by the value code's length, ORed with the value code, written once. The two
+// codes land in the same bits as when written one after the other, and the bit position
+// takes one subtraction instead of two.
+#define VMX_EncodeZerosSmallAndValue(data) { \
+		zeroLut = GolombZeroCodeLut[nz]; \
+		pos += nz; \
+		const short v = pos[0]; \
+		const uint32_t vlen = GolombLengthLut[v]; \
+		data.BitsLeft -= (int)(zeroLut.length + vlen); \
+		buffer_t t = v; \
+		data.Temp |= ((zeroLut.value << vlen) | t) << (data.BitsLeft & 63); \
+}
+
 // Branchless EmitBits32 for the encode loops: always store the top 32 bits, and advance by 4
 // only when they are complete. Whenever the branching version stores, this one writes the same
 // 4 bytes at the same position; the extra stores write bytes that a later store or the final
@@ -663,8 +677,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 					if (mIndex)
 					{
 						nz = _tzcnt_u64(mIndex);
-						EncodeZerosSmall(dataAC);
-						EncodeValue(dataAC, pos[0]);
+						VMX_EncodeZerosSmallAndValue(dataAC);
 						pos++;
 						mIndex >>= nz + 1;
 						VMX_EmitBits32NB(dataAC);
@@ -795,8 +808,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 					if (mIndex)
 					{
 						nz = _tzcnt_u64(mIndex);
-						EncodeZerosSmall(dataAC);
-						EncodeValue(dataAC, pos[0]);
+						VMX_EncodeZerosSmallAndValue(dataAC);
 						pos++;
 						mIndex >>= nz + 1;
 						VMX_EmitBits32NB(dataAC);
