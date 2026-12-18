@@ -583,6 +583,11 @@ def write_report(a, variants, results, load_log, failures, raw=None):
                    [(f"{v['name']} entropy", e2e_col(gts_t, v["name"], 1)) for v in gv] +
                    [(f"{v['name']} IDCT", e2e_col(gts_t, v["name"], 2)) for v in gv], ratio=False)
 
+    if not last:
+        # CPU-only runs (no hybrid variant): still report the CPU decode.
+        matrix("Decode, wall ms per frame", "CPU columns: the CPU codec of that version (LoadFrom + decode).",
+               [(f"{n} CPU", cpu_col(n, 3)) for n in cpu_names], show_fastest=False)
+
     if keys10:
         note10 = ("CPU codec only: the hybrid Vulkan path has no 16-bit input. Frames are the four contents converted to BT.709 4:2:2 "
                   "at 10-bit precision and stored in the top 10 bits of 16-bit words (P216: Y + UV, 4 bytes per pixel; PA16 adds an alpha plane, "
