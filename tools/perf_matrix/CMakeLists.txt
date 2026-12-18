@@ -34,3 +34,6 @@ endif()
 
 add_executable(vmx_perf_cpu_bench cpu_bench.cpp)
 target_link_libraries(vmx_perf_cpu_bench PRIVATE vmx_under_test)
+
+add_executable(vmx_nv12_bench nv12_bench.cpp)
+target_link_libraries(vmx_nv12_bench PRIVATE vmx_under_test)
