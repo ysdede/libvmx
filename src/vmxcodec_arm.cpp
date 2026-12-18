@@ -1515,6 +1515,19 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+// Branchless RELOADBITS for the decode loops: always drop the fully consumed bytes and reload
+// 64 bits. The bit position is the same as with the branching version, only the split between
+// StreamPos and BitsLeft differs, and every macro reads through that position, so the decoded
+// values are identical. Afterwards at least 57 bits are buffered.
+#define VMX_RELOADBITS_NB(data) \
+{ \
+	int n = (VMX_BITSSIZE - data.BitsLeft) >> 3; \
+	data.StreamPos += n; \
+	memcpy(&data.TempRead, data.StreamPos, sizeof(buffer_t)); \
+	data.TempRead = VMX_BUFFERSWAP(data.TempRead); \
+	data.BitsLeft += (n << 3); \
+}
+
 void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	buffer_t b = 0;
@@ -1592,7 +1605,7 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 					}
 				}
 
-				RELOADBITS(dataAC);
+				VMX_RELOADBITS_NB(dataAC);
 			}
 			termsToDecode -= 64;
 
@@ -1713,7 +1726,7 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 					}
 				}
 
-				RELOADBITS(dataAC);
+				VMX_RELOADBITS_NB(dataAC);
 			}
 			termsToDecode -= 64;
 
