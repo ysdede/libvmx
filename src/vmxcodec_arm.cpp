@@ -481,6 +481,34 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 #endif
 }
 
+#if VMX_EXP_LUT
+// (zero run, small value) -> code | length << 24, for values below 32.
+struct VMX_RunValueLut
+{
+	uint32_t e[64 * 32];
+	VMX_RunValueLut()
+	{
+		for (int r = 0; r < 64; r++)
+			for (int v = 0; v < 32; v++)
+			{
+				int vlen = v ? 2 * (31 - __builtin_clz(v)) + 1 : 0;
+				uint32_t code = (uint32_t)((GolombZeroCodeLut[r].value << vlen) | v);
+				e[r * 32 + v] = code | (uint32_t)((GolombZeroCodeLut[r].length + vlen) << 24);
+			}
+	}
+};
+static const VMX_RunValueLut g_RunValueLut;
+#endif
+// DC difference with no branch: a zero difference is written as 11.
+#define VMX_EncodeDCBranchless(data, dv) { \
+	const int dv_ = (dv); \
+	const uint32_t in_ = (uint32_t)(Get2MagSign(dv_) + 1); \
+	const int len_ = dv_ ? 63 - 2 * (int)__lzcnt(in_) : 2; \
+	const buffer_t code_ = dv_ ? (buffer_t)in_ : 3; \
+	data.BitsLeft -= len_; \
+	data.Temp |= code_ << (data.BitsLeft & 63); \
+	EmitBitsMax(data); \
+}
 #ifndef VMX_EXP_STOREALL
 #define VMX_EXP_STOREALL 0
 #endif
@@ -666,8 +694,12 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 #endif
 			if (key >= 0 && key == flatKey)
 			{
+#if VMX_EXP_DCBL2
+				VMX_EncodeDCBranchless(dataDC, (flatDc - dcPred));
+#else
 				EncodeDC(dataDC, (flatDc - dcPred));
 				EmitBits32(dataDC);
+#endif
 				dcPred = flatDc;
 				numZeros += 64;
 				continue;
@@ -685,15 +717,7 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 
 #if VMX_EXP_DCBL
-			{
-				const short dv = dc - dcPred;
-				const uint32_t in = (uint32_t)(uint16_t)(Get2MagSign(dv) + 1);
-				const int len = dv ? 63 - 2 * (int)__lzcnt(in) : 2;
-				const buffer_t code = dv ? (buffer_t)in : 3;
-				dataDC.BitsLeft -= len;
-				dataDC.Temp |= code << (dataDC.BitsLeft & 63);
-				EmitBitsMax(dataDC);
-			}
+			VMX_EncodeDCBranchless(dataDC, (dc - dcPred));
 #else
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
@@ -779,6 +803,23 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 				}
 				dataAC.BitsLeft -= len1;
 				dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
+				EmitBitsAC(dataAC);
+			}
+#elif VMX_EXP_LUT
+			while (mIndex)
+			{
+				nz = __lzcnt64(mIndex);
+				pos += nz;
+				const uint32_t sv = (uint16_t)pos[0];
+				if (sv < 32)
+				{
+					const uint32_t e = g_RunValueLut.e[nz * 32 + sv];
+					dataAC.BitsLeft -= (int)(e >> 24);
+					dataAC.Temp |= (buffer_t)(e & 0xFFFFFF) << (dataAC.BitsLeft & 63);
+				}
+				else EncodeRunValue(dataAC, sv);
+				pos++;
+				mIndex <<= nz + 1;
 				EmitBitsAC(dataAC);
 			}
 #else

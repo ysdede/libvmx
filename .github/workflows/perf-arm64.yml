@@ -23,17 +23,17 @@ jobs:
           clang++ --version | head -1
           b() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           b base ""
-          b pair "-DVMX_EXP_PAIR=1"
-          b pipe "-DVMX_EXP_PIPE=1"
-          b dcbl "-DVMX_EXP_DCBL=1"
-          b stall "-DVMX_EXP_STOREALL=1"
-          b noflat "-DVMX_EXP_NOFLAT=1"
-          b nopf "-DVMX_EXP_NOPF=1"
-          b all "-DVMX_EXP_PAIR=1 -DVMX_EXP_PIPE=1 -DVMX_EXP_DCBL=1 -DVMX_EXP_STOREALL=1"
+          b dc "-DVMX_EXP_DCBL=1"
+          b dc2 "-DVMX_EXP_DCBL=1 -DVMX_EXP_DCBL2=1"
+          b dcpair "-DVMX_EXP_DCBL=1 -DVMX_EXP_PAIR=1"
+          b dclut "-DVMX_EXP_DCBL=1 -DVMX_EXP_LUT=1"
+          b dc2pair "-DVMX_EXP_DCBL=1 -DVMX_EXP_DCBL2=1 -DVMX_EXP_PAIR=1"
+          b dc2lut "-DVMX_EXP_DCBL=1 -DVMX_EXP_DCBL2=1 -DVMX_EXP_LUT=1"
+          b lut "-DVMX_EXP_LUT=1"
           ls -d bld-*
       - name: Measure
         run: |
-          V="base pair pipe dcbl stall noflat nopf all"
+          V="base dc dc2 dcpair dclut dc2pair dc2lut lut"
           for args in "--content natural --rc" "--content camera --rc" "--content clean --rc" "--content natural" "--content natural --rc --threads 4"; do
             echo "### $args"
             for pass in 1 2 3; do
@@ -44,7 +44,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for v in base pair pipe dcbl stall all; do
+          for v in base dc2 dc2pair dc2lut; do
             echo "### counters $v"
             sudo perf stat -e cycles,instructions,branch-misses,branches,L1-dcache-load-misses bld-$v/vmx_nv12_bench --iters 200 --content camera --rc 2>&1 | grep -E "cycles|instructions|branch|L1" 
           done
