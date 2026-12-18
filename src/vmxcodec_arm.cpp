@@ -1243,6 +1243,67 @@ void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* 
 	data.BitsLeft += (full << 5); \
 }
 
+// Flat blocks (one sample value in all 64 positions) are common in graphics: backgrounds,
+// solid boxes, and fully opaque or fully transparent alpha. Within one call to an encode
+// loop the quantizer matrix and addVal are fixed, so the FDCT output of a flat block depends
+// only on its sample value. The loops keep the output of the last flat block and reuse it
+// when the next flat block has the same value, which gives the same coefficients the FDCT
+// would. The test uses scalar loads, so it runs beside the FDCT's vector work.
+// Returns the sample value of a flat 8-bit block, or -1.
+static inline int VMX_FlatBlockKey8(const BYTE* src, int stride)
+{
+	uint64_t r0;
+	memcpy(&r0, src, 8);
+	const uint64_t pattern = (r0 & 0xFF) * 0x0101010101010101ULL;
+	uint64_t acc = 0;
+	for (int i = 1; i < 8; i++)
+	{
+		uint64_t r;
+		memcpy(&r, src + i * stride, 8);
+		acc |= r ^ pattern;
+	}
+	acc |= r0 ^ pattern;
+	return acc ? -1 : (int)(r0 & 0xFF);
+}
+
+// Same for a 16-bit block (8 samples of 2 bytes per row).
+static inline int VMX_FlatBlockKey16(const BYTE* src, int stride)
+{
+	uint64_t r0, r1;
+	memcpy(&r0, src, 8);
+	memcpy(&r1, src + 8, 8);
+	const uint64_t pattern = (r0 & 0xFFFF) * 0x0001000100010001ULL;
+	uint64_t acc = (r0 ^ pattern) | (r1 ^ pattern);
+	for (int i = 1; i < 8; i++)
+	{
+		uint64_t a, b;
+		memcpy(&a, src + i * stride, 8);
+		memcpy(&b, src + i * stride + 8, 8);
+		acc |= (a ^ pattern) | (b ^ pattern);
+	}
+	return acc ? -1 : (int)(r0 & 0xFFFF);
+}
+
+#define VMX_FDCT_FLAT_CACHED(fdct, keyFn) \
+	{ \
+		const int flatKey = keyFn(src, stride); \
+		if (flatKey >= 0 && flatKey == cachedFlatKey) \
+		{ \
+			a0 = cachedFlat[0]; a1 = cachedFlat[1]; a2 = cachedFlat[2]; a3 = cachedFlat[3]; \
+			a4 = cachedFlat[4]; a5 = cachedFlat[5]; a6 = cachedFlat[6]; a7 = cachedFlat[7]; \
+		} \
+		else \
+		{ \
+			fdct(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7); \
+			if (flatKey >= 0) \
+			{ \
+				cachedFlatKey = flatKey; \
+				cachedFlat[0] = a0; cachedFlat[1] = a1; cachedFlat[2] = a2; cachedFlat[3] = a3; \
+				cachedFlat[4] = a4; cachedFlat[5] = a5; cachedFlat[6] = a6; cachedFlat[7] = a7; \
+			} \
+		} \
+	}
+
 // Bit i set where coefficient i of the 8x8 block is nonzero. Same result as the SSE
 // packs + cmpeq + movemask sequence (a saturating pack keeps nonzero values nonzero),
 // in about half the instructions: narrow the per-lane tests to bytes, weight each byte
@@ -1297,13 +1358,15 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	short* end;
 
 	GolombZeroCodeLookup zeroLut;
+	int cachedFlatKey = -1;
+	__m128i cachedFlat[8];
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 8)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			VMX_FDCT_FLAT_CACHED(VMX_FDCT_8X8_QUANT_ZIG_128, VMX_FlatBlockKey8)
 			src += 8;
 
 			dc = _mm_extract_epi16(a0, 0);
@@ -1426,13 +1489,15 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	short* end;
 
 	GolombZeroCodeLookup zeroLut;
+	int cachedFlatKey = -1;
+	__m128i cachedFlat[8];
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128_16(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			VMX_FDCT_FLAT_CACHED(VMX_FDCT_8X8_QUANT_ZIG_128_16, VMX_FlatBlockKey16)
 			src += 16;
 
 			dc = _mm_extract_epi16(a0, 0);
