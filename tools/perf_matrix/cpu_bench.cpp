@@ -10,7 +10,13 @@
  * It prints an FNV-1a hash of each bitstream and decoded frame, so versions can be checked
  * for identical output.
  *
- * Usage: vmx_perf_cpu_bench [--res 1080|4k|all] [--threads N] [--iters N] [--content list]
+ * A second table covers the 10-bit formats P216 and PA16 (the hybrid Vulkan path has no 16-bit input, so
+ * these are CPU-only). Its frames are the same four contents, converted to BT.709 4:2:2 at 10-bit
+ * precision and stored in the top 10 bits of 16-bit words, which is the part of a sample the codec keeps.
+ * Stride is width * 2 bytes; a P216 frame is Y + interleaved UV (4 bytes per pixel), PA16 adds an alpha
+ * plane (6 bytes per pixel).
+ *
+ * Usage: vmx_perf_cpu_bench [--res 1080|4k|all] [--threads N] [--iters N] [--content list] [--bits 8|10|all]
  */
 #include "vmxcodec.h"
 
@@ -191,6 +197,46 @@ const Content kContents[] = {
 	{ "noise",    FillNoise },
 };
 
+// 10-bit frames. The 8-bit generators above give 256 levels, so the conversion works at 10-bit precision
+// (values are scaled to 0..1023, not shifted) and every content except graphics gets 2 bits of
+// deterministic dither on Y, the way sensor noise fills the low bits of a real 10-bit capture.
+// Graphics stays flat, as it does in a real 10-bit graphics feed.
+inline int To10(int v8) { return (v8 * 1023 + 127) / 255; }
+inline int Clamp10(int v) { return v < 0 ? 0 : (v > 1023 ? 1023 : v); }
+
+void ConvertToP216(const std::vector<BYTE>& bgra, int w, int h, bool dither, bool withAlpha, std::vector<uint16_t>& out)
+{
+	const size_t pixels = static_cast<size_t>(w) * h;
+	out.assign(pixels * (withAlpha ? 3u : 2u), 0);
+	uint16_t* yp = out.data();
+	uint16_t* uvp = yp + pixels;
+	uint16_t* ap = uvp + pixels;
+	Lcg rng(0x10B17u);
+	for (int y = 0; y < h; y++)
+	{
+		for (int x = 0; x < w; x += 2)
+		{
+			int cb[2], cr[2];
+			for (int k = 0; k < 2; k++)
+			{
+				const size_t i = static_cast<size_t>(y) * w + x + k;
+				const BYTE* px = &bgra[i * 4];
+				const int b = To10(px[0]), g = To10(px[1]), r = To10(px[2]);
+				int yy = (r * 218 + g * 732 + b * 74 + 512) / 1024;
+				if (dither) yy += static_cast<int>(rng.Next() >> 30);
+				yy = Clamp10(yy);
+				cb[k] = Clamp10(512 + ((b - yy) * 552 + 512) / 1024);
+				cr[k] = Clamp10(512 + ((r - yy) * 650 + 512) / 1024);
+				yp[i] = static_cast<uint16_t>(yy << 6);
+				if (withAlpha) ap[i] = static_cast<uint16_t>(To10(px[3]) << 6);
+			}
+			const size_t c = static_cast<size_t>(y) * w + x;
+			uvp[c] = static_cast<uint16_t>(((cb[0] + cb[1] + 1) >> 1) << 6);
+			uvp[c + 1] = static_cast<uint16_t>(((cr[0] + cr[1] + 1) >> 1) << 6);
+		}
+	}
+}
+
 double Median(std::vector<double> v)
 {
 	if (v.empty()) return 0.0;
@@ -264,12 +310,70 @@ bool RunCase(const char* res, int w, int h, bool hasAlpha, const Content& ct, in
 	return true;
 }
 
+// One 10-bit case: P216 (opaque source) or PA16 (the content's alpha as the A plane).
+bool RunCase16(const char* res, int w, int h, bool pa16, const Content& ct, int threads, int iters)
+{
+	std::vector<BYTE> bgra(static_cast<size_t>(w) * h * 4u);
+	ct.fill(bgra, w, h, pa16);
+	std::vector<uint16_t> src;
+	ConvertToP216(bgra, w, h, std::string(ct.name) != "graphics", pa16, src);
+	const size_t frameBytes = src.size() * 2u;
+	std::vector<uint16_t> out(src.size());
+
+	VMX_SIZE sz{ w, h };
+	VMX_INSTANCE* enc = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	VMX_INSTANCE* dec = VMX_Create(sz, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+	if (!enc || !dec) { printf("VMX_Create failed\n"); return false; }
+	VMX_SetThreads(enc, threads);
+	VMX_SetThreads(dec, threads);
+
+	const int maxStream = static_cast<int>(static_cast<size_t>(w) * h * 8u + 65536u);
+	std::vector<BYTE> stream(maxStream);
+	int len = 0;
+	bool ok = true;
+	BYTE* srcBytes = reinterpret_cast<BYTE*>(src.data());
+	BYTE* outBytes = reinterpret_cast<BYTE*>(out.data());
+	auto encode = [&] {
+		VMX_SetQuality(enc, 85);
+		const VMX_ERR e = pa16 ? VMX_EncodePA16(enc, srcBytes, w * 2, 0) : VMX_EncodeP216(enc, srcBytes, w * 2, 0);
+		len = VMX_SaveTo(enc, stream.data(), maxStream);
+		ok = ok && e == VMX_ERR_OK && len > 0;
+	};
+	auto decode = [&] {
+		const VMX_ERR e = VMX_LoadFrom(dec, stream.data(), len);
+		const VMX_ERR d = pa16 ? VMX_DecodePA16(dec, outBytes, w * 2) : VMX_DecodeP216(dec, outBytes, w * 2);
+		ok = ok && e == VMX_ERR_OK && d == VMX_ERR_OK;
+	};
+
+	for (int i = 0; i < 3; i++) { encode(); decode(); }
+	const uint64_t streamHash = Fnv1a(stream.data(), static_cast<size_t>(len));
+	const uint64_t outHash = Fnv1a(outBytes, frameBytes);
+	const int firstLen = len;
+
+	Series e, d;
+	bool stable = true;
+	for (int i = 0; i < iters; i++)
+	{
+		e.Measure(encode);
+		d.Measure(decode);
+		if (i == 0) stable = len == firstLen && Fnv1a(stream.data(), static_cast<size_t>(len)) == streamHash;
+	}
+	VMX_Destroy(enc);
+	VMX_Destroy(dec);
+	if (!ok) { printf("encode or decode failed: %s %s %s\n", res, ct.name, pa16 ? "PA16" : "P216"); return false; }
+
+	printf("| %s | %s | %s | %.2f | %.2f | %.2f | %.2f | %.2f | %016llx | %016llx | %s |\n", res, ct.name,
+	       pa16 ? "PA16" : "P216", firstLen / (1024.0 * 1024.0), e.W(), e.C(), d.W(), d.C(),
+	       static_cast<unsigned long long>(streamHash), static_cast<unsigned long long>(outHash), stable ? "yes" : "NO");
+	return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
 	int threads = 8, iters = 0;
-	std::string res = "all", contents = "graphics,camera,mixed,noise";
+	std::string res = "all", contents = "graphics,camera,mixed,noise", bits = "all";
 	for (int i = 1; i < argc; i++)
 	{
 		std::string a = argv[i];
@@ -278,27 +382,46 @@ int main(int argc, char** argv)
 		else if (a == "--threads") threads = atoi(next().c_str());
 		else if (a == "--iters") iters = atoi(next().c_str());
 		else if (a == "--content") contents = next();
-		else { printf("usage: %s [--res 1080|4k|all] [--threads N] [--iters N] [--content list]\n", argv[0]); return 2; }
+		else if (a == "--bits") bits = next();
+		else { printf("usage: %s [--res 1080|4k|all] [--threads N] [--iters N] [--content list] [--bits 8|10|all]\n", argv[0]); return 2; }
 	}
 
 	struct Res { const char* name; int w, h; };
 	const Res resList[] = { { "1080p", 1920, 1080 }, { "4K", 3840, 2160 } };
 	printf("CPU threads per instance: %d, profile OMT_SQ, quality 85\n\n", threads);
-	printf("## CPU codec, ms per frame (encode = encode + SaveTo, decode = LoadFrom + decode; wall median, CPU mean)\n\n");
-	printf("| Size | Content | Fmt | Stream MB | Enc wall | Enc CPU | Dec wall | Dec CPU | Stream hash | Output hash | Repeatable |\n");
-	printf("|---|---|---|---:|---:|---:|---:|---:|---|---|---|\n");
-	for (const Res& r : resList)
+	const char* tableHead = "| Size | Content | Fmt | Stream MB | Enc wall | Enc CPU | Dec wall | Dec CPU | Stream hash | Output hash | Repeatable |\n"
+	                        "|---|---|---|---:|---:|---:|---:|---:|---|---|---|\n";
+	auto wanted = [&](const Res& r, const Content& ct) {
+		if (res != "all" && !((res == "1080" && r.w == 1920) || (res == "4k" && r.w == 3840))) return false;
+		return ("," + contents + ",").find(std::string(",") + ct.name + ",") != std::string::npos;
+	};
+	if (bits != "10")
 	{
-		if (res != "all" && !((res == "1080" && r.w == 1920) || (res == "4k" && r.w == 3840))) continue;
-		for (const Content& ct : kContents)
-		{
-			if (("," + contents + ",").find(std::string(",") + ct.name + ",") == std::string::npos) continue;
-			for (int alpha = 1; alpha >= 0; alpha--)
+		printf("## CPU codec, ms per frame (encode = encode + SaveTo, decode = LoadFrom + decode; wall median, CPU mean)\n\n%s", tableHead);
+		for (const Res& r : resList)
+			for (const Content& ct : kContents)
 			{
-				const int n = iters > 0 ? iters : (r.w > 1920 ? 21 : 41);
-				if (!RunCase(r.name, r.w, r.h, alpha != 0, ct, threads, n)) return 1;
+				if (!wanted(r, ct)) continue;
+				for (int alpha = 1; alpha >= 0; alpha--)
+				{
+					const int n = iters > 0 ? iters : (r.w > 1920 ? 21 : 41);
+					if (!RunCase(r.name, r.w, r.h, alpha != 0, ct, threads, n)) return 1;
+				}
 			}
-		}
+	}
+	if (bits != "8")
+	{
+		printf("\n## 10-bit CPU codec (P216 and PA16, 10-bit samples in 16-bit words), ms per frame (same measurement as above)\n\n%s", tableHead);
+		for (const Res& r : resList)
+			for (const Content& ct : kContents)
+			{
+				if (!wanted(r, ct)) continue;
+				for (int pa16 = 0; pa16 <= 1; pa16++)
+				{
+					const int n = iters > 0 ? iters : (r.w > 1920 ? 21 : 41);
+					if (!RunCase16(r.name, r.w, r.h, pa16 != 0, ct, threads, n)) return 1;
+				}
+			}
 	}
 	return 0;
 }
