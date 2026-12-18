@@ -3276,25 +3276,33 @@ static inline int16x8_t VMX_ConvertUV8(int16x8_t r, int16x8_t g, int16x8_t b, in
 	return vqaddq_s16(c, vdupq_n_s16(128));
 }
 
+// The table as vectors, built once per call: the converters write through BYTE pointers,
+// which may alias the table, so passing ShortRGB values would reload it every block.
+struct VMX_RgbToYuvConst
+{
+	uint16x8_t yR, yB;
+	int16x8_t yG, uR, uG, uB, vR, vG, vB;
+	explicit VMX_RgbToYuvConst(const ShortRGB* t)
+		: yR(vdupq_n_u16(static_cast<uint16_t>(t[0].R))), yB(vdupq_n_u16(static_cast<uint16_t>(t[0].B))), yG(vdupq_n_s16(t[0].G)),
+		  uR(vdupq_n_s16(t[1].R)), uG(vdupq_n_s16(t[1].G)), uB(vdupq_n_s16(t[1].B)),
+		  vR(vdupq_n_s16(t[2].R)), vG(vdupq_n_s16(t[2].G)), vB(vdupq_n_s16(t[2].B)) {}
+};
+
 //Converts a line of 16 pixels into the planar outputs in the following layout: YYYYYYYYYYYYYYYY,UUUUUUUU,VVVVVVVV,AAAAAAAAAAAAAAAA
-static inline void VMX_ConvertBGRABlock(const BYTE* mInput, BYTE* pY, BYTE* pU, BYTE* pV, BYTE* pA, ShortRGB cY, ShortRGB cU, ShortRGB cV)
+static inline void VMX_ConvertBGRABlock(const BYTE* mInput, BYTE* pY, BYTE* pU, BYTE* pV, BYTE* pA, const VMX_RgbToYuvConst& k)
 {
 	const uint8x16x4_t px = vld4q_u8(mInput);
 	const uint16x8_t b1 = vmovl_u8(vget_low_u8(px.val[0])), b2 = vmovl_high_u8(px.val[0]);
 	const uint16x8_t g1 = vmovl_u8(vget_low_u8(px.val[1])), g2 = vmovl_high_u8(px.val[1]);
 	const uint16x8_t r1 = vmovl_u8(vget_low_u8(px.val[2])), r2 = vmovl_high_u8(px.val[2]);
 
-	const uint16x8_t yR = vdupq_n_u16(static_cast<uint16_t>(cY.R)), yB = vdupq_n_u16(static_cast<uint16_t>(cY.B));
-	const int16x8_t yG = vdupq_n_s16(cY.G);
-	const uint16x8_t y1 = VMX_ConvertY8(r1, g1, b1, yR, yG, yB);
-	const uint16x8_t y2 = VMX_ConvertY8(r2, g2, b2, yR, yG, yB);
+	const uint16x8_t y1 = VMX_ConvertY8(r1, g1, b1, k.yR, k.yG, k.yB);
+	const uint16x8_t y2 = VMX_ConvertY8(r2, g2, b2, k.yR, k.yG, k.yB);
 
 	const int16x8_t sr1 = vreinterpretq_s16_u16(r1), sg1 = vreinterpretq_s16_u16(g1), sb1 = vreinterpretq_s16_u16(b1);
 	const int16x8_t sr2 = vreinterpretq_s16_u16(r2), sg2 = vreinterpretq_s16_u16(g2), sb2 = vreinterpretq_s16_u16(b2);
-	const int16x8_t uR = vdupq_n_s16(cU.R), uG = vdupq_n_s16(cU.G), uB = vdupq_n_s16(cU.B);
-	const int16x8_t vR = vdupq_n_s16(cV.R), vG = vdupq_n_s16(cV.G), vB = vdupq_n_s16(cV.B);
-	int16x8_t u = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, uR, uG, uB), VMX_ConvertUV8(sr2, sg2, sb2, uR, uG, uB));
-	int16x8_t v = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, vR, vG, vB), VMX_ConvertUV8(sr2, sg2, sb2, vR, vG, vB));
+	int16x8_t u = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, k.uR, k.uG, k.uB), VMX_ConvertUV8(sr2, sg2, sb2, k.uR, k.uG, k.uB));
+	int16x8_t v = vpaddq_s16(VMX_ConvertUV8(sr1, sg1, sb1, k.vR, k.vG, k.vB), VMX_ConvertUV8(sr2, sg2, sb2, k.vR, k.vG, k.vB));
 	u = vshrq_n_s16(u, 1);
 	v = vshrq_n_s16(v, 1);
 
@@ -3492,6 +3500,7 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	const int height = sz.height;
 	const int fullPixels = width & ~15;
 	const int rem = width - fullPixels;
+	const VMX_RgbToYuvConst k(colorTables);
 
 	for (int y = 0; y < height; y++)
 	{
@@ -3505,17 +3514,14 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 		alignas(16) BYTE dummyA[16] = {};
 
 		for (int x = 0; x < fullPixels; x += 16)
-			VMX_ConvertBGRABlock(s + x * 4,
-			                     pY + x, pU + (x >> 1), pV + (x >> 1), pA ? pA + x : dummyA,
-			                     colorTables[0], colorTables[1], colorTables[2]);
+			VMX_ConvertBGRABlock(s + x * 4, pY + x, pU + (x >> 1), pV + (x >> 1), pA ? pA + x : dummyA, k);
 
 		if (rem > 0)
 		{
 			alignas(16) BYTE tailIn[64] = {};
 			std::memcpy(tailIn, s + fullPixels * 4, static_cast<size_t>(rem) * 4);
 			alignas(16) BYTE tY[16] = {}, tU[16] = {}, tV[16] = {}, tA[16] = {};
-			VMX_ConvertBGRABlock(tailIn, tY, tU, tV, tA,
-			                     colorTables[0], colorTables[1], colorTables[2]);
+			VMX_ConvertBGRABlock(tailIn, tY, tU, tV, tA, k);
 			int yAvail = iStrideY - fullPixels;
 			if (yAvail > 16) yAvail = 16;
 			if (yAvail > 0) std::memcpy(pY + fullPixels, tY, static_cast<size_t>(yAvail));
