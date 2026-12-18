@@ -799,6 +799,7 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 						}
 						else {
 							GETZEROSB(dataAC, bc);
+							RELOADBITS(dataAC);
 							bc += 2;
 							GETBITSB(dataAC, bc, val);
 							termsToDecode += val;
@@ -807,6 +808,7 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 					}
 					else {
 						GETZEROSB(dataAC, bc);
+						RELOADBITS(dataAC);
 						bc += 2;
 						GETBITSB(dataAC, bc, val);
 						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
@@ -920,6 +922,7 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 						}
 						else {
 							GETZEROSB(dataAC, bc);
+							RELOADBITS(dataAC);
 							bc += 2;
 							GETBITSB(dataAC, bc, val);
 							termsToDecode += val;
@@ -928,6 +931,7 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 					}
 					else {
 						GETZEROSB(dataAC, bc);
+						RELOADBITS(dataAC);
 						bc += 2;
 						GETBITSB(dataAC, bc, val);
 						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
