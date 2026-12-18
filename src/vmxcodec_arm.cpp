@@ -1331,6 +1331,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 			{
 				nz = _tzcnt_u64(mIndex);
 				numZeros += nz;
+				if (numZeros >= 65536) EmitBitsMax(dataAC); // the code below is 34 bits or more
 				EncodeZeros(dataAC);
 				EmitBits32(dataAC);
 				EncodeValue(dataAC, pos[0]);
@@ -1363,6 +1364,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 		}
 		src += (7 * stride);
 	}
+	if (numZeros >= 65536) EmitBitsMax(dataAC); // the code below is 34 bits or more
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
@@ -1475,6 +1477,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			{
 				nz = _tzcnt_u64(mIndex);
 				numZeros += nz;
+				if (numZeros >= 65536) EmitBitsMax(dataAC); // the code below is 34 bits or more
 				EncodeZeros(dataAC);
 				EmitBits32(dataAC);
 				EncodeValue(dataAC, pos[0]);
@@ -1507,6 +1510,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 		}
 		src += (7 * stride);
 	}
+	if (numZeros >= 65536) EmitBitsMax(dataAC); // the code below is 34 bits or more
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
