@@ -1,5 +1,5 @@
 // The AC code of a run of 65536 or more zeros is at least 34 bits, two more than the reader is
-// guaranteed to hold between reloads. Frames 4096 or more wide have slices long enough for it; a
+// guaranteed to hold between reloads, and one more than the 128-bit writer has free after a flush. Frames 4096 or more wide have slices long enough for it; a
 // flat alpha plane, as in any opaque image, is one such run. The luma cases end a slice with the
 // run at varying bit positions, where a misread also corrupts the chroma that follows.
 #include "../src/vmxcodec.h"
@@ -28,7 +28,7 @@ static int TestOpaqueAlpha(int w, bool is16, bool path128)
 		VMX_INSTANCE* e = VMX_Create(size, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 		VMX_INSTANCE* d = VMX_Create(size, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 		if (!e || !d) return frames;
-		if (path128) d->avx2 = 0;
+		if (path128) e->avx2 = d->avx2 = 0;
 		VMX_SetQuality(e, 50 + c * 2);
 		bool ok = (is16 ? VMX_EncodePA16(e, src.data(), w * 2, 0) : VMX_EncodeBGRA(e, src.data(), w * 4, 0)) == VMX_ERR_OK;
 		const int len = ok ? VMX_SaveTo(e, stream.data(), static_cast<int>(stream.size())) : 0;
@@ -68,7 +68,7 @@ int main()
 				VMX_INSTANCE* e = VMX_Create(size, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 				VMX_INSTANCE* d = VMX_Create(size, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 				if (!e || !d) return 1;
-				if (path128) d->avx2 = 0;
+				if (path128) e->avx2 = d->avx2 = 0;
 				VMX_SetQuality(e, 60 + c % 30);
 				std::vector<BYTE> stream(src.size() * 4);
 				bool ok = VMX_EncodeUYVY(e, src.data(), stride, interlaced) == VMX_ERR_OK;
