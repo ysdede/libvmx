@@ -15,6 +15,7 @@ SHADERS = [
     ("vmx_decode_bgra.comp", "kVmxDecodeBgraSpv"),
     ("vmx_encode_nv12.comp", "kVmxEncodeNv12Spv"),
     ("vmx_encode_p216.comp", "kVmxEncodeP216Spv"),
+    ("vmx_decode_p216.comp", "kVmxDecodeP216Spv"),
     ("vmx_entropy_encode.comp", "kVmxEntropyEncodeSpv"),
 ]
 
