@@ -42,10 +42,13 @@ jobs:
           python3 tools/perf_matrix/run_matrix.py \
             --variant "base=${BASE}:cpu" --variant "head=HEAD:cpu" \
             --threads 1 --res 1080 --iters 60 --passes 4 --out perf-arm64
-      - name: Job summary
+      - name: Report
         if: always()
         run: |
-          if [ -f perf-arm64/REPORT.md ]; then cat perf-arm64/REPORT.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f perf-arm64/REPORT.md ]; then
+            cat perf-arm64/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+            cat perf-arm64/REPORT.md
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
