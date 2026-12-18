@@ -21,7 +21,7 @@ jobs:
       - name: Build variants
         run: |
           clang++ --version | head -1
-          PD=$(ls /usr/bin/llvm-profdata* /usr/lib/llvm-*/bin/llvm-profdata 2>/dev/null | head -1); echo "profdata=$PD"
+          V=$(clang++ --version | grep -oE "version [0-9]+" | grep -oE "[0-9]+"); PD=$(ls /usr/lib/llvm-$V/bin/llvm-profdata /usr/bin/llvm-profdata-$V 2>/dev/null | head -1); echo "profdata=$PD"
           b() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" -DCMAKE_EXE_LINKER_FLAGS="$3" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null; }
           b o3 ""
           b o2 "-O2"
