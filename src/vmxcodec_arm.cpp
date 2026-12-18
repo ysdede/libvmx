@@ -1227,6 +1227,20 @@ void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* 
 	*out7 = in7;
 }
 
+// Branchless EmitBits32: always store the 8 output bytes and advance by 4 only when 32 bits
+// are complete. The store position and the bytes written are the same as the branching
+// version's whenever it stores, so the bitstream is identical; the extra stores land on bytes
+// that the next store rewrites, never past StreamPos + 8.
+#define VMX_EmitBits32NB(data) \
+{ \
+	buffer_t value = VMX_BUFFERSWAP(data.Temp); \
+	memcpy(data.StreamPos, &value, sizeof(buffer_t)); \
+	int full = data.BitsLeft < 33; \
+	data.Temp <<= (full << 5); \
+	data.StreamPos += (full << 2); \
+	data.BitsLeft += (full << 5); \
+}
+
 void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -1293,7 +1307,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 			mIndex = ~mIndex;
 
 			EncodeDC(dataDC, (dc - dcPred));
-			EmitBits32(dataDC);
+			VMX_EmitBits32NB(dataDC);
 			dcPred = dc;
 
 			if (mIndex == 0)
@@ -1332,12 +1346,12 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 				nz = _tzcnt_u64(mIndex);
 				numZeros += nz;
 				EncodeZeros(dataAC);
-				EmitBits32(dataAC);
+				VMX_EmitBits32NB(dataAC);
 				EncodeValue(dataAC, pos[0]);
 				pos++;
 				mIndex >>= nz;
 				mIndex >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-				EmitBits32(dataAC);
+				VMX_EmitBits32NB(dataAC);
 
 				while (1)
 				{
@@ -1348,7 +1362,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 						EncodeValue(dataAC, pos[0]);
 						pos++;
 						mIndex >>= nz + 1;
-						EmitBits32(dataAC);
+						VMX_EmitBits32NB(dataAC);
 					}
 					else {
 						numZeros = end - pos;
@@ -1364,7 +1378,7 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 		src += (7 * stride);
 	}
 	EncodeZeros(dataAC);
-	EmitBits32(dataAC);
+	VMX_EmitBits32NB(dataAC);
 	FlushRemainingBits(dataAC);
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
@@ -1437,7 +1451,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			mIndex = ~mIndex;
 
 			EncodeDC(dataDC, (dc - dcPred));
-			EmitBits32(dataDC);
+			VMX_EmitBits32NB(dataDC);
 			dcPred = dc;
 
 			if (mIndex == 0)
@@ -1476,12 +1490,12 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				nz = _tzcnt_u64(mIndex);
 				numZeros += nz;
 				EncodeZeros(dataAC);
-				EmitBits32(dataAC);
+				VMX_EmitBits32NB(dataAC);
 				EncodeValue(dataAC, pos[0]);
 				pos++;
 				mIndex >>= nz;
 				mIndex >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-				EmitBits32(dataAC);
+				VMX_EmitBits32NB(dataAC);
 
 				while (1)
 				{
@@ -1492,7 +1506,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 						EncodeValue(dataAC, pos[0]);
 						pos++;
 						mIndex >>= nz + 1;
-						EmitBits32(dataAC);
+						VMX_EmitBits32NB(dataAC);
 					}
 					else {
 						numZeros = end - pos;
@@ -1508,7 +1522,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 		src += (7 * stride);
 	}
 	EncodeZeros(dataAC);
-	EmitBits32(dataAC);
+	VMX_EmitBits32NB(dataAC);
 	FlushRemainingBits(dataAC);
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
