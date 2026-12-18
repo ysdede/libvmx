@@ -179,6 +179,7 @@ struct VMX_VulkanContext {
 	VkPipelineLayout encPipeLayout = VK_NULL_HANDLE;
 	VkPipeline encPipeline = VK_NULL_HANDLE;
 	VkPipeline encNv12Pipeline = VK_NULL_HANDLE;
+	VkPipeline encP216Pipeline = VK_NULL_HANDLE;
 
 	VkDescriptorSetLayout decDsl = VK_NULL_HANDLE;
 	VkPipelineLayout decPipeLayout = VK_NULL_HANDLE;
@@ -401,6 +402,17 @@ static bool CreatePipelines(VMX_VulkanContext* ctx)
 	vkDestroyShaderModule(ctx->device, encNv12Mod, nullptr);
 	if (r != VK_SUCCESS) return false;
 
+	smci.codeSize = sizeof(kVmxEncodeP216Spv);
+	smci.pCode = kVmxEncodeP216Spv;
+	VkShaderModule encP216Mod = VK_NULL_HANDLE;
+	if (vkCreateShaderModule(ctx->device, &smci, nullptr, &encP216Mod) != VK_SUCCESS) return false;
+
+	cpci2.stage.module = encP216Mod;
+	cpci2.layout = ctx->encPipeLayout;
+	r = vkCreateComputePipelines(ctx->device, VK_NULL_HANDLE, 1, &cpci2, nullptr, &ctx->encP216Pipeline);
+	vkDestroyShaderModule(ctx->device, encP216Mod, nullptr);
+	if (r != VK_SUCCESS) return false;
+
 	// Decode DSL: 3 SSBO + 1 UBO
 	VkDescriptorSetLayoutBinding decBindings[4] = {};
 	for (uint32_t i = 0; i < 3; i++)
@@ -590,6 +602,7 @@ void VMX_VulkanDestroy(VMX_VulkanContext* ctx)
 		if (ctx->entDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->entDsl, nullptr);
 		if (ctx->encPipeline) vkDestroyPipeline(ctx->device, ctx->encPipeline, nullptr);
 		if (ctx->encNv12Pipeline) vkDestroyPipeline(ctx->device, ctx->encNv12Pipeline, nullptr);
+		if (ctx->encP216Pipeline) vkDestroyPipeline(ctx->device, ctx->encP216Pipeline, nullptr);
 		if (ctx->encPipeLayout) vkDestroyPipelineLayout(ctx->device, ctx->encPipeLayout, nullptr);
 		if (ctx->encDsl) vkDestroyDescriptorSetLayout(ctx->device, ctx->encDsl, nullptr);
 		if (ctx->decPipeline) vkDestroyPipeline(ctx->device, ctx->decPipeline, nullptr);
@@ -1056,6 +1069,63 @@ int VMX_VulkanEncodeNV21FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* v
 	                           dstBitstream, maxBitstreamLen, outTiming);
 }
 
+static int EncodeP216Common(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                            VkBuffer srcDeviceBuf, uint32_t strideBytes, bool hasAlpha,
+                            BYTE* dstBitstream, int maxBitstreamLen,
+                            bool* outNonOpaque, VMX_VulkanTiming* outTiming)
+{
+	if (!ctx || !vmx || !srcDeviceBuf || !dstBitstream || maxBitstreamLen <= 0) return 0;
+	if (VMX_VulkanPrepare(ctx, vmx, hasAlpha) != VMX_ERR_OK) return 0;
+
+	VMX_HYBRID_QUANT_PARAMS qp{};
+	VMX_GetHybridQuantParams(vmx, &qp);
+	if (strideBytes < static_cast<uint32_t>(qp.width) * 2u) return 0;
+
+	const double t0 = NowMs();
+
+	EncodeParamsUBO ubo{};
+	ubo.Width = static_cast<uint32_t>(qp.width);
+	ubo.Height = static_cast<uint32_t>(qp.height);
+	ubo.AlignedHeight = static_cast<uint32_t>(qp.alignedHeight);
+	ubo.StridePixels = strideBytes; // StrideBytes in vmx_encode_p216.comp
+	ubo.SliceCount = static_cast<uint32_t>(qp.sliceCount);
+	ubo.ColorSpace = static_cast<uint32_t>(qp.colorSpace);
+	ubo.DcShift = static_cast<uint32_t>(qp.dcShift);
+	ubo.HasAlpha = hasAlpha ? 1u : 0u;
+	for (int p = 0; p < 4; p++)
+	{
+		ubo.PlaneBlockCols[p] = ctx->layout[p].blockCols;
+		ubo.PlaneHdrBase[p] = ctx->hdrBase[p];
+		ubo.PlaneAcBase[p] = ctx->acBase[p];
+		ubo.PlaneSliceAcStride[p] = ctx->layout[p].sliceAcWordStride;
+	}
+	memcpy(ubo.Corr, qp.corr, sizeof(ubo.Corr));
+	memcpy(ubo.Recip, qp.recip, sizeof(ubo.Recip));
+	memcpy(ubo.Scale, qp.scale, sizeof(ubo.Scale));
+	memcpy(ctx->encUboBuf.mapped, &ubo, sizeof(ubo));
+
+	return RunEncode(ctx, vmx, ctx->encP216Pipeline, srcDeviceBuf, static_cast<uint32_t>(qp.alignedHeight >> 3),
+	                 hasAlpha ? 4 : 3, dstBitstream, maxBitstreamLen, outNonOpaque, outTiming, t0);
+}
+
+int VMX_VulkanEncodeP216FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcP216DeviceBuf, uint32_t strideBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         VMX_VulkanTiming* outTiming)
+{
+	return EncodeP216Common(ctx, vmx, srcP216DeviceBuf, strideBytes, false,
+	                        dstBitstream, maxBitstreamLen, nullptr, outTiming);
+}
+
+int VMX_VulkanEncodePA16FromDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
+                                         VkBuffer srcPA16DeviceBuf, uint32_t strideBytes,
+                                         BYTE* dstBitstream, int maxBitstreamLen,
+                                         bool* outNonOpaque, VMX_VulkanTiming* outTiming)
+{
+	return EncodeP216Common(ctx, vmx, srcPA16DeviceBuf, strideBytes, true,
+	                        dstBitstream, maxBitstreamLen, outNonOpaque, outTiming);
+}
+
 VMX_ERR VMX_VulkanDecodeToDeviceBuffer(VMX_VulkanContext* ctx, VMX_INSTANCE* vmx,
                                        const BYTE* srcBitstream, int bitstreamLen,
                                        VkBuffer dstBgraDeviceBuf, uint32_t stridePixels,
@@ -1274,7 +1344,8 @@ static void UpdateSlotSrcDescriptor(VkDevice dev, RingSlot& s, VkBuffer srcBuf)
 }
 
 static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx, int slotIndex,
-                                   VkBuffer srcBuf, uint32_t stridePixels, bool copyFromHost)
+                                   VkBuffer srcBuf, uint32_t strideParam, bool copyFromHost,
+                                   VkPipeline encPipe)
 {
 	RingSlot& s = ring->slots[slotIndex];
 	if (s.inFlight) return false;
@@ -1286,13 +1357,13 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 	const double t0 = NowMs();
 
 	if (qp.quality != s.lastQuality || qp.colorSpace != s.lastColorSpace || qp.dcShift != s.lastDcShift ||
-	    stridePixels != s.lastStridePixels)
+	    strideParam != s.lastStridePixels)
 	{
 		EncodeParamsUBO ubo{};
 		ubo.Width = static_cast<uint32_t>(qp.width);
 		ubo.Height = static_cast<uint32_t>(qp.height);
 		ubo.AlignedHeight = static_cast<uint32_t>(qp.alignedHeight);
-		ubo.StridePixels = stridePixels;
+		ubo.StridePixels = strideParam;
 		ubo.SliceCount = ring->sliceCount;
 		ubo.ColorSpace = static_cast<uint32_t>(qp.colorSpace);
 		ubo.DcShift = static_cast<uint32_t>(qp.dcShift);
@@ -1311,7 +1382,7 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 		s.lastQuality = qp.quality;
 		s.lastColorSpace = qp.colorSpace;
 		s.lastDcShift = qp.dcShift;
-		s.lastStridePixels = stridePixels;
+		s.lastStridePixels = strideParam;
 	}
 
 	UpdateSlotSrcDescriptor(ring->ctx->device, s, srcBuf);
@@ -1347,7 +1418,7 @@ static bool SubmitRingSlotInternal(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx
 		vkCmdResetQueryPool(s.cmdBuf, s.tsPool, 0, kTsCount);
 		vkCmdWriteTimestamp(s.cmdBuf, VK_PIPELINE_STAGE_TRANSFER_BIT, s.tsPool, 0);
 	}
-	vkCmdBindPipeline(s.cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ring->ctx->encPipeline);
+	vkCmdBindPipeline(s.cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, encPipe);
 	vkCmdBindDescriptorSets(s.cmdBuf, VK_PIPELINE_BIND_POINT_COMPUTE, ring->ctx->encPipeLayout, 0, 1, &s.encDescSet, 0, nullptr);
 	vkCmdDispatch(s.cmdBuf, ring->groupsX, ring->groupsY, 1);
 	if (ts) vkCmdWriteTimestamp(s.cmdBuf, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, s.tsPool, 1);
@@ -1669,7 +1740,16 @@ bool VMX_VulkanEncodeRingSubmitDeviceBuffer(VMX_VulkanEncodeRing* ring, VMX_INST
 {
 	if (!ring || !vmx || !srcBgraDeviceBuf || stridePixels < static_cast<uint32_t>(ring->width)) return false;
 	if (slotIndex < 0 || slotIndex >= static_cast<int>(ring->slots.size())) return false;
-	return SubmitRingSlotInternal(ring, vmx, slotIndex, srcBgraDeviceBuf, stridePixels, false);
+	return SubmitRingSlotInternal(ring, vmx, slotIndex, srcBgraDeviceBuf, stridePixels, false, ring->ctx->encPipeline);
+}
+
+bool VMX_VulkanEncodeRingSubmitP216DeviceBuffer(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx,
+                                                int slotIndex, VkBuffer srcP216DeviceBuf,
+                                                uint32_t strideBytes)
+{
+	if (!ring || !vmx || !srcP216DeviceBuf || strideBytes < static_cast<uint32_t>(ring->width) * 2u) return false;
+	if (slotIndex < 0 || slotIndex >= static_cast<int>(ring->slots.size())) return false;
+	return SubmitRingSlotInternal(ring, vmx, slotIndex, srcP216DeviceBuf, strideBytes, false, ring->ctx->encP216Pipeline);
 }
 
 bool VMX_VulkanEncodeRingSubmitHost(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vmx,
@@ -1696,7 +1776,7 @@ bool VMX_VulkanEncodeRingSubmitHost(VMX_VulkanEncodeRing* ring, VMX_INSTANCE* vm
 				memcpy(dst + static_cast<size_t>(y) * rowBytes, srcHostPixels + static_cast<size_t>(y) * strideBytes, rowBytes);
 		}
 	}
-	return SubmitRingSlotInternal(ring, vmx, slotIndex, s.srcDevBuf.buf, static_cast<uint32_t>(ring->width), true);
+	return SubmitRingSlotInternal(ring, vmx, slotIndex, s.srcDevBuf.buf, static_cast<uint32_t>(ring->width), true, ring->ctx->encPipeline);
 }
 
 // Reads this slot's compact blocks (written by the encode pass, left untouched by the entropy pass)
