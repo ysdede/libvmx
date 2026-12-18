@@ -332,6 +332,13 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 		}
 	}	
 
+#if defined(__ANDROID__)
+	//The table's counts assume desktop cores: 2 threads at 1080p miss frames on a phone. Slices are handed out
+	//one at a time, so the little cores help without holding the frame back.
+	if (dimensions.height >= 1080 && dimensions.height < 4320 && nthreads > 2)
+		instance->Threads = nthreads < 8 ? static_cast<int>(nthreads) : 8;
+#endif
+
 	//instance->Threads = 1;
 	instance->Tasks = CreateTasks(instance->Threads);
 
