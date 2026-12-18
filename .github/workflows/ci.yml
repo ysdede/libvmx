@@ -1,0 +1,54 @@
+name: CI
+
+# Runs on every PR and on master with no path filters: a skipped required
+# check counts as passed, so these jobs always run.
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh
+
+  linux-tsan:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      VMX_CHECK_TSAN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh
+
+  # ARM64 must keep building and stay bit-exact (Android and Linux receivers).
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh
+
+  windows-msvc:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tests -B build-check/msvc -A x64
+      - run: cmake --build build-check/msvc --config Release -j 4
+      - run: ctest --test-dir build-check/msvc -C Release --output-on-failure
