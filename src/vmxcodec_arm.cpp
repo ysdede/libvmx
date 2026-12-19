@@ -923,16 +923,32 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 	int zeroScore = 0;
 	unsigned zeroProbe = 0;
 
+	// The AC values of a block are written one block late: the next block's transform is issued
+	// before them, so an out-of-order core overlaps it with the serial bit writing instead of
+	// waiting on it. The DC and AC streams are separate, so the bytes written are the same.
+	bool pending = false;
+	bool pendingDense = false;
+	uint64_t pendingIndex = 0;
+#define VMX_FLUSH_AC() \
+	if (pending) \
+	{ \
+		pos = pendingDense ? VMX_EncodeAcValues<false>(dataAC, numZeros, TempBlock, pendingIndex) \
+			: VMX_EncodeAcValues<true>(dataAC, numZeros, TempBlock, pendingIndex); \
+		end = TempBlock + 64; \
+		numZeros = end - pos; \
+		pending = false; \
+	}
+
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 8)
 		{
-			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
 			if ((x & 63) == 0) VMX_PrefetchRows<DupRows ? 4 : 8>(src, stride);
 			const int key = VMX_FlatBlockKey8<DupRows ? 4 : 8>(src, stride);
 			src += 8;
 			if (key >= 0 && key == flatKey)
 			{
+				VMX_FLUSH_AC();
 				if (flatDc == dcPred && dcZeroRun < 12)
 				{
 					dcZeroRun++;
@@ -962,24 +978,19 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				dc = dcq;
 				mIndex = 0;
 			}
-			else
+			else if (Mag)
 			{
-			a0 = vreinterpretq_m128i_s16(o[0]); a1 = vreinterpretq_m128i_s16(o[1]); a2 = vreinterpretq_m128i_s16(o[2]); a3 = vreinterpretq_m128i_s16(o[3]);
-			a4 = vreinterpretq_m128i_s16(o[4]); a5 = vreinterpretq_m128i_s16(o[5]); a6 = vreinterpretq_m128i_s16(o[6]); a7 = vreinterpretq_m128i_s16(o[7]);
-			if (Mag)
-			{
-				const int v0 = (uint16_t)_mm_extract_epi16(a0, 0);
+				const int v0 = (uint16_t)vgetq_lane_s16(o[0], 0);
 				dc = (short)((v0 & 1) ? (v0 >> 1) : -(v0 >> 1));
-				mIndex = VMX_AcMaskMag(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
-					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
+				mIndex = VMX_AcMaskMag(o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
 			}
 			else
 			{
-				dc = _mm_extract_epi16(a0, 0);
-				mIndex = VMX_AcMaskNat(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
-					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
+				dc = vgetq_lane_s16(o[0], 0);
+				mIndex = VMX_AcMaskNat(o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
 			}
-			}
+			// The previous block's AC values, now that this block's transform is on its way.
+			VMX_FLUSH_AC();
 			dc += dcround;
 			dc >>= dcshift;
 
@@ -997,6 +1008,8 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				continue;
 			}
 
+			__m128i a0 = vreinterpretq_m128i_s16(o[0]), a1 = vreinterpretq_m128i_s16(o[1]), a2 = vreinterpretq_m128i_s16(o[2]), a3 = vreinterpretq_m128i_s16(o[3]);
+			__m128i a4 = vreinterpretq_m128i_s16(o[4]), a5 = vreinterpretq_m128i_s16(o[5]), a6 = vreinterpretq_m128i_s16(o[6]), a7 = vreinterpretq_m128i_s16(o[7]);
 			if (!Mag)
 			{
 				Get2MagSignPlusOneV(a0);
@@ -1012,13 +1025,13 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			// (index column * 8 + row) and its few values are fetched through kZzStore. A dense one
 			// is reordered here first: on in-order cores (Cortex-A55) the extra dependent load per
 			// value costs more than the 14 table lookups.
-			if (vaddv_u8(vcnt_u8(vcreate_u8(mIndex))) > VMX_ZZ_DENSE)
+			pendingDense = vaddv_u8(vcnt_u8(vcreate_u8(mIndex))) > VMX_ZZ_DENSE;
+			if (pendingDense)
 			{
 				int16x8_t z[8];
 				VMX_ZigzagBlock(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z);
 				for (int i = 0; i < 8; i++) vst1q_s16(TempBlock + 8 * i, z[i]);
-				pos = VMX_EncodeAcValues<false>(dataAC, numZeros, TempBlock, mIndex);
 			}
 			else
 			{
@@ -1030,14 +1043,14 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				_mm_store_si128((__m128i*) & TempBlock[40], a5);
 				_mm_store_si128((__m128i*) & TempBlock[48], a6);
 				_mm_store_si128((__m128i*) & TempBlock[56], a7);
-				pos = VMX_EncodeAcValues<true>(dataAC, numZeros, TempBlock, mIndex);
 			}
-			end = TempBlock + 64;
-			numZeros = end - pos;
-
+			pendingIndex = mIndex;
+			pending = true;
 		}
 		src += ((DupRows ? 3 : 7) * stride);
 	}
+	VMX_FLUSH_AC();
+#undef VMX_FLUSH_AC
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
