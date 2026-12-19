@@ -290,12 +290,24 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 	prep.zeroR = T > 0 ? T - 1 : -1;
 }
 
+// A zero vector the compiler cannot see through, so that vabaq_s16(c, x, zero) stays one SABA
+// instead of being folded back into ABS + ADD.
+static inline int16x8_t VMX_OpaqueZero()
+{
+	int16x8_t z = vdupq_n_s16(0);
+#if defined(__GNUC__) || defined(__clang__)
+	__asm__("" : "+w"(z));
+#endif
+	return z;
+}
+
 // Quantize one vector of 8 coefficients. matrix rows are 64 entries apart:
 // correction, reciprocal, then scale (or the shift count that replaces it).
 template <bool ScaleIsShift>
 static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 {
-	int16x8_t b = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_s16(vabsq_s16(x)), vld1q_u16(matrix)));
+	// |x| + correction in one SABA: the absolute difference with 0 wraps -32768 to 0x8000 like ABS.
+	int16x8_t b = vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero());
 	b = VMX_MulHiU16(b, vld1q_u16(matrix + 64));
 	if (ScaleIsShift) b = vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(b), vld1q_s16((const int16_t*)matrix + 128)));
 	else b = VMX_MulHiU16(b, vld1q_u16(matrix + 128));
@@ -307,7 +319,7 @@ static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 template <bool ScaleIsShift>
 static inline int16x8_t VMX_FdctQuantMag(int16x8_t x, const uint16_t* matrix)
 {
-	uint16x8_t b = vaddq_u16(vreinterpretq_u16_s16(vabsq_s16(x)), vld1q_u16(matrix));
+	uint16x8_t b = vreinterpretq_u16_s16(vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero()));
 	b = vreinterpretq_u16_s16(VMX_MulHiU16(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 64)));
 	if (ScaleIsShift) b = vshlq_u16(b, vld1q_s16((const int16_t*)matrix + 128));
 	else b = vreinterpretq_u16_s16(VMX_MulHiU16(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 128)));
@@ -392,8 +404,13 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	{
 		const int16x8_t e0 = vaddq_s16(s0, s3), e1 = vaddq_s16(s1, s2);
 		const int16x8_t f0 = vsubq_s16(s0, s3), f1 = vsubq_s16(s1, s2);
-		y0 = VMX_FdctRowOut2<false>(e0, n, e1, n, round);
-		y4 = VMX_FdctRowOut2<true>(e0, n, e1, n, round);
+		// out0 and out4 share n: (n*e0 + round) +/- n*e1, one pair of products for both.
+		const int32x4_t p0lo = vaddq_s32(vmull_s16(vget_low_s16(e0), vget_low_s16(n)), round);
+		const int32x4_t p0hi = vaddq_s32(vmull_high_s16(e0, n), round);
+		const int32x4_t p1lo = vmull_s16(vget_low_s16(e1), vget_low_s16(n));
+		const int32x4_t p1hi = vmull_high_s16(e1, n);
+		y0 = vaddhn_high_s32(vaddhn_s32(p0lo, p1lo), p0hi, p1hi);
+		y4 = vsubhn_high_s32(vsubhn_s32(p0lo, p1lo), p0hi, p1hi);
 		y2 = VMX_FdctRowOut2<false>(f0, A, f1, B, round);
 		y6 = VMX_FdctRowOut2<true>(f0, B, f1, A, round);
 		if (DcBias) y0 = vaddq_s16(y0, vsetq_lane_s16(16384, vdupq_n_s16(0), 0));
