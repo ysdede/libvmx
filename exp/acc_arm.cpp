@@ -783,9 +783,16 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 // Write the AC values of one block whose nonzero bitmap (zigzag order, DC bit clear) is mIndex.
 // Natural: TempBlock is in row pass order and is read through kZzStore; else in zigzag order.
 // Returns the position after the last value written.
+#ifndef VMX_EXP_ACC
+#define VMX_EXP_ACC 0
+#endif
 template <bool Natural>
 static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex)
 {
+#if VMX_EXP_ACC == 9
+	// Upper bound only: write no AC bits.
+	if (mIndex) { (void)dataAC; (void)numZeros; return TempBlock + 64 - __lzcnt64(mIndex); }
+#endif
 #define VMX_AC_VALUE(p) (Natural ? VMX_ZZ(p) : *(p))
 	uint64_t nz;
 	uint32_t bc;
@@ -802,9 +809,6 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 	mIndex <<= nz;
 	mIndex <<= 1;
 	EmitBitsAC(dataAC);
-#ifndef VMX_EXP_ACC
-#define VMX_EXP_ACC 0
-#endif
 #if VMX_EXP_ACC == 1
 	// Gather codes in a register and write when the next one would pass 56 bits.
 	uint64_t acc = 0;
