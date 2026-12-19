@@ -817,6 +817,11 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
 	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
+#define VMX_DC_FLUSH2() if (dcZeroRun) { \
+				dataDC.BitsLeft -= 2 * dcZeroRun; \
+				dataDC.Temp |= ((1ULL << (2 * dcZeroRun)) - 1) << (dataDC.BitsLeft & 63); \
+				EmitBitsMax(dataDC); \
+				dcZeroRun = 0; }
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -829,12 +834,15 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			if (key >= 0 && key == flatKey)
 			{
 #if VMX_DC_RUN
-				if (flatDc == dcPred && dcZeroRun < 12)
+				if (flatDc == dcPred && dcZeroRun < (VMX_DC_RUN == 2 ? 28 : 12))
 				{
 					dcZeroRun++;
 					numZeros += 64;
 					continue;
 				}
+#endif
+#if VMX_DC_RUN == 2
+				VMX_DC_FLUSH2();
 #endif
 				VMX_EncodeDCRun(dataDC, (flatDc - dcPred), dcZeroRun);
 				dcPred = flatDc;
@@ -860,7 +868,12 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			dc += dcround;
 			dc >>= dcshift;
 
+#if VMX_DC_RUN == 2
+			VMX_DC_FLUSH2();
+			{ uint32_t noRun = 0; VMX_EncodeDCRun(dataDC, (dc - dcPred), noRun); }
+#else
 			VMX_EncodeDCRun(dataDC, (dc - dcPred), dcZeroRun);
+#endif
 			dcPred = dc;
 
 			if (mIndex == 0)
