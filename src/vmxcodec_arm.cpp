@@ -363,7 +363,9 @@ static inline int16x8_t VMX_FdctRowOut2(int16x8_t v0, int16x8_t c0, int16x8_t v1
 
 // Mag: output 2 * |q| + (q >= 0) per coefficient (the value code plus one) in place of q.
 // Centered: the samples are in -128..127, so the even sums below fit in 16 bits.
-template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false>
+// DcBias: the caller took 8192 off r0 to center 0..255 samples (see VMX_FdctEncode8); add the
+// row pass's share of it back to the DC.
+template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false, bool DcBias = false>
 static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
 	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const uint16_t* matrix, int16x8_t* out)
 {
@@ -392,6 +394,7 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 		y4 = VMX_FdctRowOut2<true>(e0, n, e1, n, round);
 		y2 = VMX_FdctRowOut2<false>(f0, A, f1, B, round);
 		y6 = VMX_FdctRowOut2<true>(f0, B, f1, A, round);
+		if (DcBias) y0 = vaddq_s16(y0, vsetq_lane_s16(16384, vdupq_n_s16(0), 0));
 	}
 	else
 	{
@@ -724,7 +727,14 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
 		return true;
 	}
-	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered && !DupRows>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
+	// NV12 chroma is 0..255 with no addVal. Centering it here, after the zero test and DcOnly that
+	// want the plain r0, lets it use the 16-bit even sums of the luma row pass. Only r0 moves (by
+	// 8 * 128 * 8 = 8192 in every lane), so in the row pass only lane 0 of the s sums moves, by
+	// 16384 each. The even differences cancel it exactly, and out0 lane 0 drops by
+	// (16384 * 4 * 16384) >> 16 = 16384 with no rounding change, which DcBias adds back.
+	// r0 stays in -8192..8128, the range luma has, so the 16-bit sums cannot wrap.
+	if (DupRows) r[0] = vsubq_s16(r[0], vdupq_n_s16(8192));
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || DupRows, DupRows>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
 	return false;
 }
 
