@@ -703,6 +703,10 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 	return diff ? -1 : (int)(first & 0xFFFF);
 }
 
+#ifndef VMX_DC_RUN
+#define VMX_DC_RUN 1
+#endif
+
 // Nonzero AC count above which a block is zigzagged in registers before the entropy pass.
 #ifndef VMX_ZZ_DENSE
 #define VMX_ZZ_DENSE 12
@@ -746,6 +750,15 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	GolombZeroCodeLookup zeroLut;
 	int flatKey = -1;
 	short flatDc = 0;
+	// Flat blocks that repeat the previous DC each code as the 2-bit "11"; they are counted
+	// here and written together.
+	uint32_t dcZeroRun = 0;
+#define VMX_FLUSH_DC_RUN() while (dcZeroRun) { \
+		const int k_ = dcZeroRun > 28 ? 28 : (int)dcZeroRun; \
+		dataDC.BitsLeft -= 2 * k_; \
+		dataDC.Temp |= ((1ULL << (2 * k_)) - 1) << (dataDC.BitsLeft & 63); \
+		EmitBitsMax(dataDC); \
+		dcZeroRun -= k_; }
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -757,6 +770,15 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			src += 8;
 			if (key >= 0 && key == flatKey)
 			{
+#if VMX_DC_RUN
+				if (flatDc == dcPred)
+				{
+					dcZeroRun++;
+					numZeros += 64;
+					continue;
+				}
+				VMX_FLUSH_DC_RUN();
+#endif
 				VMX_EncodeDCBranchless(dataDC, (flatDc - dcPred));
 				dcPred = flatDc;
 				numZeros += 64;
@@ -781,6 +803,9 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			dc += dcround;
 			dc >>= dcshift;
 
+#if VMX_DC_RUN
+			if (dcZeroRun) VMX_FLUSH_DC_RUN();
+#endif
 			VMX_EncodeDCBranchless(dataDC, (dc - dcPred));
 			dcPred = dc;
 
@@ -934,6 +959,8 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
+	VMX_FLUSH_DC_RUN();
+#undef VMX_FLUSH_DC_RUN
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
 	s->AC = dataAC;
