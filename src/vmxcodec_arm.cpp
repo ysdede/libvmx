@@ -873,8 +873,10 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 }
 
 // Nonzero AC count above which a block is zigzagged in registers before the entropy pass.
+// A block has at most 63, so 64 never zigzags: every block is read through kZzStore. That is
+// about 1% faster on Neoverse N2; the A55 note below expects the opposite on little cores.
 #ifndef VMX_ZZ_DENSE
-#define VMX_ZZ_DENSE 12
+#define VMX_ZZ_DENSE 64
 #endif
 
 // Mag: the transform hands back value codes (VMX_FdctQuantMag) in place of coefficients.
