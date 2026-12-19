@@ -29,12 +29,13 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           bs v58 $PWD/../s58/src
           bs v59 $PWD/../s59/src
-          b zs ""
+          b zs "-DVMX_EXP_ZP=0"
+          b zp "-DVMX_EXP_ZP=1"
           ls -d bld-*
       - name: Measure
         run: |
-          V="v58 v59 zs"
-          for args in "--content camera --rc" "--content natural --rc" "--content noise --rc" "--content graphics --rc --iters 600" "--content clean --rc" "--content natural" "--content camera --rc --threads 4"; do
+          V="v59 zs zp"
+          for args in "--content camera --rc" "--content natural --rc" "--content noise --rc" "--content clean --rc" "--content camera --q 97" "--content camera --q 92" "--content camera --q 85" "--content natural --q 97" "--content natural --q 85" "--content noise --q 97" "--content clean --q 97" "--content graphics --rc --iters 600"; do
             echo "### $args"
             for pass in 1 2 3; do
               for v in $V; do echo -n "| $v "; bld-$v/vmx_nv12_bench --iters 60 $args; done
@@ -44,7 +45,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for v in v58 v59 zs; do
+          for v in v59 zs zp; do
             echo "### counters $v"
             sudo perf stat -e cycles,instructions,branch-misses,branches,L1-dcache-load-misses bld-$v/vmx_nv12_bench --iters 200 --content camera --rc 2>&1 | grep -E "cycles|instructions|branch|L1" 
           done
