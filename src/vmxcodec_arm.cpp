@@ -335,8 +335,10 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 // The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define VMX_FORCEINLINE __forceinline
+#define VMX_ARM_NOINLINE __declspec(noinline)
 #else
 #define VMX_FORCEINLINE inline __attribute__((always_inline))
+#define VMX_ARM_NOINLINE __attribute__((noinline))
 #endif
 // Reorder a block from the row pass layout (index column * 8 + row) to zigzag order.
 static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
@@ -710,7 +712,8 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
-template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
+// Chroma: 0..255 samples with no addVal (the U and V planes), centered here before the row pass.
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
 static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
 {
 	int16x8_t r[8];
@@ -727,14 +730,15 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
 		return true;
 	}
-	// NV12 chroma is 0..255 with no addVal. Centering it here, after the zero test and DcOnly that
-	// want the plain r0, lets it use the 16-bit even sums of the luma row pass. Only r0 moves (by
-	// 8 * 128 * 8 = 8192 in every lane), so in the row pass only lane 0 of the s sums moves, by
-	// 16384 each. The even differences cancel it exactly, and out0 lane 0 drops by
+	// Chroma is 0..255 with no addVal. Centering it here, after the zero test and DcOnly that
+	// want the plain r0, lets it use the 16-bit even sums of the luma row pass. Both column passes
+	// are linear and cannot saturate on 8-bit input, and r0 is the sample sum << 3, so only r0
+	// moves (by 8 * 128 * 8 = 8192 in every lane). In the row pass only lane 0 of the s sums moves,
+	// by 16384 each. The even differences cancel it exactly, and out0 lane 0 drops by
 	// (16384 * 4 * 16384) >> 16 = 16384 with no rounding change, which DcBias adds back.
 	// r0 stays in -8192..8128, the range luma has, so the 16-bit sums cannot wrap.
-	if (DupRows) r[0] = vsubq_s16(r[0], vdupq_n_s16(8192));
-	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || DupRows, DupRows>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
+	if (Chroma) r[0] = vsubq_s16(r[0], vdupq_n_s16(8192));
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
 	return false;
 }
 
@@ -857,9 +861,11 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 #endif
 
 // Mag: the transform hands back value codes (VMX_FdctQuantMag) in place of coefficients.
-// Centered: luma, where the row pass can use its 16-bit even sums.
-template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
-static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+// Centered: luma, where the row pass can use its 16-bit even sums. Chroma: see VMX_FdctEncode8.
+// Kept out of line: with all eight variants inlined into VMX_EncodePlane8 the luma loop came out
+// about 1% slower on Neoverse-N2.
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
 {
 	VMX_PLANE plane = *pPlane;
 
@@ -928,7 +934,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			// when to run it, and a probe every 32 blocks notices when they come back.
 			const bool tryZero = zeroScore >= 0 || ++zeroProbe >= 32;
 			if (tryZero) zeroProbe = 0;
-			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, tryZero);
+			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered, Chroma>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, tryZero);
 			if (tryZero)
 			{
 				const int score = zeroScore + (zeroAc ? 3 : -1);
@@ -1062,20 +1068,28 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 {
 	VMX_FdctMatrixNeon fdctMatrix;
 	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
-	// Only the luma and alpha planes are centered (addVal -128) and DupRows is chroma only.
-	const bool centered = !DupRows && (pPlane->Index == 0 || pPlane->Index == 3);
-	if (!fdctMatrix.magFits)
+	// Only the luma and alpha planes are centered (addVal -128). DupRows is chroma only.
+	const bool chroma = DupRows || !(pPlane->Index == 0 || pPlane->Index == 3);
+	if (chroma)
 	{
-		if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, false, false>(instance, pPlane, s, fdctMatrix);
-		else VMX_EncodePlane8Blocks<DupRows, false, false, false>(instance, pPlane, s, fdctMatrix);
+		if (!fdctMatrix.magFits)
+		{
+			if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, false, false, true>(instance, pPlane, s, fdctMatrix);
+			else VMX_EncodePlane8Blocks<DupRows, false, false, false, true>(instance, pPlane, s, fdctMatrix);
+		}
+		else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, true, false, true>(instance, pPlane, s, fdctMatrix);
+		else VMX_EncodePlane8Blocks<DupRows, false, true, false, true>(instance, pPlane, s, fdctMatrix);
 	}
-	else if (centered)
+	else if (!DupRows)
 	{
-		if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, true, !DupRows>(instance, pPlane, s, fdctMatrix);
-		else VMX_EncodePlane8Blocks<DupRows, false, true, !DupRows>(instance, pPlane, s, fdctMatrix);
+		if (!fdctMatrix.magFits)
+		{
+			if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<false, true, false, false, false>(instance, pPlane, s, fdctMatrix);
+			else VMX_EncodePlane8Blocks<false, false, false, false, false>(instance, pPlane, s, fdctMatrix);
+		}
+		else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<false, true, true, true, false>(instance, pPlane, s, fdctMatrix);
+		else VMX_EncodePlane8Blocks<false, false, true, true, false>(instance, pPlane, s, fdctMatrix);
 	}
-	else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, true, false>(instance, pPlane, s, fdctMatrix);
-	else VMX_EncodePlane8Blocks<DupRows, false, true, false>(instance, pPlane, s, fdctMatrix);
 }
 
 void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
