@@ -2136,12 +2136,26 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 	}
 
 }
+static inline uint64_t VMX_NowNs()
+{
+	return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Upper bound on the threads that take part in the slow-core back-off of VMX_EncodePlanes.
+static const int VMX_BACKOFF_MAX_WORKERS = 64;
+
 inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 {
 	//Slices are handed out dynamically (one at a time) instead of a fixed split where the last thread
 	//also took the whole remainder (e.g. 2160p = 135 slices on 8 threads used to be 7x16 + 1x23).
 	//The calling thread also takes part, so only Threads-1 workers are woken.
 	//Each slice writes only its own streams/plane rows, so the output is identical.
+	//
+	//On a phone the threads run on big and little cores, and a little core can take three or more times as long
+	//over a slice. If one takes a slice near the end, the whole frame waits for it. So each thread times its
+	//slices, and a thread that is clearly slower than the fastest one stops taking slices once the fast threads
+	//would finish the rest before it could finish one more. At least one thread always keeps going, so every
+	//slice is still encoded. On equal cores nobody is slower and nothing changes.
 	int numThreads = instance->Threads;
 	int totalSlices = instance->SliceCount;
 	int workers = numThreads < totalSlices ? numThreads : totalSlices;
@@ -2150,19 +2164,64 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 		for (int i = 0; i < totalSlices; i++) VMX_EncodeSlices(instance, i, 1);
 		return;
 	}
+	const bool backoff = workers <= VMX_BACKOFF_MAX_WORKERS;
 	std::atomic<int> nextSlice(0);
-	auto worker = [instance, totalSlices, &nextSlice] {
-		int i;
-		while ((i = nextSlice.fetch_add(1, std::memory_order_relaxed)) < totalSlices)
+	std::atomic<int> active(workers);
+	std::atomic<uint64_t> sliceNs[VMX_BACKOFF_MAX_WORKERS];
+	for (int w = 0; w < workers && w < VMX_BACKOFF_MAX_WORKERS; w++) sliceNs[w].store(0, std::memory_order_relaxed);
+	auto worker = [instance, totalSlices, workers, backoff, &nextSlice, &active, &sliceNs](int w) {
+		uint64_t mine = 0;
+		for (;;)
 		{
+			if (backoff && mine)
+			{
+				const int remaining = totalSlices - nextSlice.load(std::memory_order_relaxed);
+				if (remaining <= 0) break;
+				uint64_t fastest = ~0ull;
+				for (int k = 0; k < workers; k++)
+				{
+					const uint64_t t = sliceNs[k].load(std::memory_order_relaxed);
+					if (t && t < fastest) fastest = t;
+				}
+				int fast = 0;
+				for (int k = 0; k < workers; k++)
+				{
+					const uint64_t t = sliceNs[k].load(std::memory_order_relaxed);
+					if (t && t * 4 <= fastest * 5) fast++;
+				}
+				// Slower than the fastest by more than 25%, and the fast threads need fewer slice times for the
+				// rest than this thread needs for one: leave, unless it is the last thread still running.
+				if (fast > 0 && mine * 4 > fastest * 5 && mine > (uint64_t)((remaining + fast - 1) / fast) * fastest)
+				{
+					int a = active.load(std::memory_order_relaxed);
+					while (a > 1)
+					{
+						if (active.compare_exchange_weak(a, a - 1, std::memory_order_relaxed))
+						{
+							sliceNs[w].store(0, std::memory_order_relaxed);
+							return;
+						}
+					}
+				}
+			}
+			const int i = nextSlice.fetch_add(1, std::memory_order_relaxed);
+			if (i >= totalSlices) break;
+			const uint64_t t0 = backoff ? VMX_NowNs() : 0;
 			VMX_EncodeSlices(instance, i, 1);
+			if (backoff)
+			{
+				mine = VMX_NowNs() - t0;
+				if (!mine) mine = 1;
+				sliceNs[w].store(mine, std::memory_order_relaxed);
+			}
 		}
+		active.fetch_sub(1, std::memory_order_relaxed);
 	};
 	for (int i = 1; i < workers; i++)
 	{
-		instance->Tasks->tasks[i]->Push(worker);
+		instance->Tasks->tasks[i]->Push([&worker, i] { worker(i); });
 	}
-	worker();
+	worker(0);
 	for (int i = 1; i < workers; i++)
 	{
 		instance->Tasks->tasks[i]->Join();

@@ -29,6 +29,21 @@
 #include <mutex>
 #include <condition_variable>
 #include <functional>
+#include <atomic>
+#include <chrono>
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define VMX_CPU_RELAX() __yield()
+#else
+#define VMX_CPU_RELAX() __asm__ __volatile__("yield")
+#endif
+#elif defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+#include <immintrin.h>
+#define VMX_CPU_RELAX() _mm_pause()
+#else
+#define VMX_CPU_RELAX() ((void)0)
+#endif
 
 struct ThreadTask
 {
@@ -39,15 +54,25 @@ struct ThreadTask
 	std::condition_variable complete;
 	bool running = false;
 
+	// Pushed tasks that have not finished yet. Join reads it without the lock to skip sleeping on `complete`.
+	std::atomic<int> pending{0};
+
+	// The calling thread usually reaches Join just before the workers finish their last slice, so it first
+	// polls for up to 50 us before it sleeps: a sleep and wake on the condition variable costs more than that,
+	// mostly on phone cores that drop into an idle state.
 	void Join()
 	{
-		std::unique_lock<std::mutex> lock(mtx);
-		// predicate-guarded wait — the old bare complete.wait()
-		// returned on a spurious wake, before queued work actually ran. Because
-		// tasks execute while holding mtx (below), the worker only reaches
-		// cv.wait (releasing mtx) when the queue is empty AND no task is running,
-		// so queue.empty() is the correct completion condition here.
-		complete.wait(lock, [this]{ return queue.empty(); });
+		const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+		for (int i = 0; pending.load(std::memory_order_acquire) != 0; i++)
+		{
+			VMX_CPU_RELAX();
+			if ((i & 63) == 63 && std::chrono::steady_clock::now() > end)
+			{
+				std::unique_lock<std::mutex> lock(mtx);
+				complete.wait(lock, [this]{ return pending.load(std::memory_order_acquire) == 0; });
+				return;
+			}
+		}
 	}
 
 	void TaskLoop()
@@ -61,6 +86,7 @@ struct ThreadTask
 			std::function<void()> func = std::move(queue.front());
 			queue.pop();
 			func();  // executed while holding mtx (serialized), as before
+			pending.fetch_sub(1, std::memory_order_release);
 			if (queue.empty())
 				complete.notify_all();
 		}
@@ -76,6 +102,7 @@ struct ThreadTask
 		{
 			std::lock_guard<std::mutex> lock(mtx);
 			queue.push(task);
+			pending.fetch_add(1, std::memory_order_relaxed);
 		}
 		cv.notify_all();
 	}
