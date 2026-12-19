@@ -33,7 +33,7 @@ jobs:
           rm -rf ../sacc && cp -r ../szs ../sacc && cp exp/acc_arm.cpp ../sacc/src/vmxcodec_arm.cpp
           ba() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/../sacc/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           ba a3 "-DVMX_EXP_ACC=3"
-          ba a2 "-DVMX_EXP_ACC=2"
+          ba a4 "-DVMX_EXP_ACC=4"
           ls -d bld-*
           ls -d bld-*
       - name: Photos
@@ -57,7 +57,7 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for f in p1043_n0 p1025_n3; do for v in zs a2 a3; do
+          for f in p1043_n0 p1025_n3; do for v in zs a3 a4; do
             echo "### counters $v $f"
             sudo perf stat -e cycles,instructions,branch-misses bld-$v/vmx_nv12_bench --content file:photos/$f.bgra --rc --iters 200 2>&1 | grep -E "cycles|instructions|branch"
           done; done
@@ -66,6 +66,6 @@ jobs:
           for r in 1 2; do
           for f in photos/*.bgra cam gfx nat cam85; do
           case $f in cam) a="--content camera --rc";; gfx) a="--content graphics --rc";; nat) a="--content natural --rc";; cam85) a="--content camera --q 85";; *) a="--content file:$f --rc";; esac
-          for v in zs a2 a3; do
+          for v in zs a3 a4; do
             echo "### $v $f"; bld-$v/vmx_nv12_bench $a --threads 1 --iters 41 | grep "^|" | tail -1
           done; done; done

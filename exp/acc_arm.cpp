@@ -786,7 +786,7 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 #ifndef VMX_EXP_ACC
 #define VMX_EXP_ACC 0
 #endif
-#if VMX_EXP_ACC == 3
+#if VMX_EXP_ACC == 3 || VMX_EXP_ACC == 4
 struct VMX_ZeroPackTable { uint32_t v[64]; };
 static constexpr VMX_ZeroPackTable VMX_MakeZeroPack()
 {
@@ -809,6 +809,42 @@ static VMX_FORCEINLINE short* VMX_EncodeAcDense(VMX_SLICE_DATA& dataAC, uint32_t
 	uint64_t nz;
 	uint32_t bc;
 	short* pos = TempBlock;
+#if VMX_EXP_ACC == 4
+	nz = (uint64_t)__builtin_ctzll(mIndex);
+	numZeros += nz;
+	EncodeZeros(dataAC);
+	EmitBitsAC(dataAC);
+	EncodeValue(dataAC, TempBlock[nz]);
+	EmitBitsAC(dataAC);
+	unsigned last = (unsigned)nz;
+	uint64_t m = mIndex & (mIndex - 1);
+	while (m)
+	{
+		unsigned p1 = (unsigned)__builtin_ctzll(m);
+		m &= m - 1;
+		uint32_t z = kZeroPack.v[p1 - last - 1];
+		uint32_t lv = lens[p1];
+		int len = (int)(z >> 16) + (int)lv;
+		uint64_t c = ((uint64_t)(z & 0xFFFF) << lv) | (uint16_t)TempBlock[p1];
+		last = p1;
+		for (int k = 0; k < 2 && m; k++)
+		{
+			const unsigned p2 = (unsigned)__builtin_ctzll(m);
+			uint32_t z2 = kZeroPack.v[p2 - last - 1];
+			uint32_t lv2 = lens[p2];
+			const int len2 = (int)(z2 >> 16) + (int)lv2;
+			if (len + len2 > 56) break;
+			c = (c << len2) | ((uint64_t)(z2 & 0xFFFF) << lv2) | (uint16_t)TempBlock[p2];
+			len += len2;
+			last = p2;
+			m &= m - 1;
+		}
+		dataAC.BitsLeft -= len;
+		dataAC.Temp |= c << (dataAC.BitsLeft & 63);
+		EmitBitsAC(dataAC);
+	}
+	return TempBlock + last + 1;
+#else
 	mIndex = VMX_BitReverse64(mIndex);
 	nz = __lzcnt64(mIndex);
 	numZeros += nz;
@@ -848,6 +884,7 @@ static VMX_FORCEINLINE short* VMX_EncodeAcDense(VMX_SLICE_DATA& dataAC, uint32_t
 		EmitBitsAC(dataAC);
 	}
 	return TempBlock + i;
+#endif
 }
 #endif
 template <bool Natural>
@@ -1116,7 +1153,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				VMX_ZigzagBlock(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z);
 				for (int i = 0; i < 8; i++) vst1q_s16(TempBlock + 8 * i, z[i]);
-#if VMX_EXP_ACC == 3
+#if VMX_EXP_ACC == 3 || VMX_EXP_ACC == 4
 				alignas(16) uint8_t lens[64];
 				const int16x8_t c31 = vdupq_n_s16(31);
 				for (int i = 0; i < 8; i += 2)
