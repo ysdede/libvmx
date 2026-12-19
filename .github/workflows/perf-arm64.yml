@@ -35,7 +35,8 @@ jobs:
           rm -rf ../ssp && cp -r ../szs ../ssp && cp exp/thread_tasks_spin.h ../ssp/src/thread_tasks.h
           bp() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/../ssp/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           bp sp "-DVMX_EXP_SPIN_US=50 -DVMX_EXP_WSPIN_US=0"
-          bp spw "-DVMX_EXP_SPIN_US=50 -DVMX_EXP_WSPIN_US=50"
+          rm -rf ../ssch && cp -r ../szs ../ssch && cp exp/vmxcodec_sched.cpp ../ssch/src/vmxcodec.cpp
+          cmake -S tools/perf_matrix -B bld-sch -DVMX_SRC=$PWD/../ssch/src -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-sch --parallel --target vmx_nv12_bench > /dev/null 2>&1
           ls -d bld-*
           ls -d bld-*
       - name: Photos
@@ -57,10 +58,12 @@ jobs:
           ls photos | head -30
       - name: Measure
         run: |
-          m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41 $5); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; echo "$out" | grep "^split" | sed "s|^|#S $2 $f |"; }
+          m() { out=$(env $6 bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41 $5); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           for r in 1 2; do
           for f in photos/p1015_n0.bgra photos/p1015_n3.bgra photos/p1043_n0.bgra photos/p1043_n3.bgra photos/p1069_n0.bgra photos/p1084_n3.bgra cam nat; do
           case $f in cam) a="--content camera --rc";; nat) a="--content natural --rc";; *) a="--content file:$f --rc";; esac
-          m zs zs1 "$a" 1 ""
-          for v in zs sp spw; do m $v $v "$a" 4 ""; m $v ${v}g "$a" 4 "--gap 16000"; done
+          m zs zs "$a" 4 "" "X=1"
+          m sp sp "$a" 4 "" "X=1"
+          for n in 0 1 2 3; do for b in 0 1; do m sch n${n}b$b "$a" 4 "" "VMX_SLOWN=$n VMX_SLOWX=3 VMX_BACKOFF=$b"; done; done
+          for b in 0 1; do m sch g2b$b "$a" 4 "--gap 16000" "VMX_SLOWN=2 VMX_SLOWX=3 VMX_BACKOFF=$b"; done
           done; done
