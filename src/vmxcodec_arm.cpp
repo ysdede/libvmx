@@ -842,6 +842,9 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 }
 
 // Nonzero AC count above which a block is zigzagged in registers before the entropy pass.
+#ifndef VMX_EXP_PROBE
+#define VMX_EXP_PROBE 16
+#endif
 #ifndef VMX_EXP_ZP
 #define VMX_EXP_ZP 1
 #endif
@@ -891,6 +894,8 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
 	bool tryZero = true;
+	int zScore = 0;
+	unsigned zProbe = 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -915,7 +920,23 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			}
 			int16x8_t o[8];
 			short dcq;
-			if (VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, VMX_EXP_ZP ? tryZero : true))
+			bool attempt;
+			if (VMX_EXP_ZP == 0) attempt = true;
+			else if (VMX_EXP_ZP == 1) attempt = tryZero;
+			else
+			{
+				const bool cand = VMX_EXP_ZP == 5 || tryZero;
+				attempt = cand && (zScore >= 0 || ++zProbe >= VMX_EXP_PROBE);
+				if (attempt) zProbe = 0;
+			}
+			const bool hit = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, attempt);
+			if (VMX_EXP_ZP >= 4)
+			{
+				int sc = zScore + (attempt ? (hit ? 3 : -1) : 0);
+				sc = sc > 16 ? 16 : sc;
+				zScore = sc < -16 ? -16 : sc;
+			}
+			if (hit)
 			{
 				dc = dcq;
 				mIndex = 0;
