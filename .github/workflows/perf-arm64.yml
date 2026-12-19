@@ -31,6 +31,7 @@ jobs:
           bs cc $PWD/../scc/src
           rm -rf ../sc4 && cp -r ../szs ../sc4 && cp exp/cc422_arm.cpp ../sc4/src/vmxcodec_arm.cpp
           bs c4 $PWD/../sc4/src
+          for x in c5 c6; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
           ls -d bld-*
       - name: Photos
         run: |
@@ -53,8 +54,8 @@ jobs:
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           for r in 1 2; do
-          for f in photos/*_n0.bgra photos/p1025_n3.bgra photos/p1069_n3.bgra cam; do
+          for f in photos/*_n0.bgra photos/p1025_n3.bgra photos/p1069_n3.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
-          for fm in nv12 uyvy bgra; do
-          for v in zs cc c4; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for fm in nv12 uyvy; do
+          for v in zs cc c4 c5 c6; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
