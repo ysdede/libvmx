@@ -1062,11 +1062,40 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+#ifndef VMX_EXP_CACHE
+#define VMX_EXP_CACHE 0
+#endif
+// The encode matrix only changes with the quality, but the slices of a frame each ask for its
+// prepared form. Keep the last one per thread and reuse it while the matrix is unchanged.
+static inline void VMX_PrepareFdctMatrixCached(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
+{
+#if VMX_EXP_CACHE
+	struct Cache { alignas(16) uint16_t key[192]; VMX_FdctMatrixNeon prep; bool valid; };
+	static thread_local Cache cache;
+	if (cache.valid)
+	{
+		uint16x8_t diff = vdupq_n_u16(0);
+		for (int i = 0; i < 192; i += 8) diff = vorrq_u16(diff, veorq_u16(vld1q_u16(cache.key + i), vld1q_u16(matrix + i)));
+		if (vmaxvq_u16(diff) == 0)
+		{
+			prep = cache.prep;
+			return;
+		}
+	}
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+	memcpy(cache.key, matrix, sizeof(cache.key));
+	cache.prep = prep;
+	cache.valid = true;
+#else
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+#endif
+}
+
 template <bool DupRows>
 static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	// Only the luma and alpha planes are centered (addVal -128) and DupRows is chroma only.
 	const bool centered = !DupRows && (pPlane->Index == 0 || pPlane->Index == 3);
 	if (!fdctMatrix.magFits)
@@ -1141,7 +1170,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	if (plane.Index == 0 || plane.Index == 3) addVal = -512;
 
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	const uint16_t* matrix = fdctMatrix.m;
 
 	uint64_t nz;
