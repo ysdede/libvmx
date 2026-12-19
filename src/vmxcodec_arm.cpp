@@ -708,7 +708,7 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
-static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq)
+static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
 {
 	int16x8_t r[8];
 	if (DupRows) VMX_FdctColDup(src, stride, r);
@@ -719,7 +719,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		VMX_FdctCol<SHIFT_FRW_COL>(VMX_LOAD8(0), VMX_LOAD8(1), VMX_LOAD8(2), VMX_LOAD8(3), VMX_LOAD8(4), VMX_LOAD8(5), VMX_LOAD8(6), VMX_LOAD8(7), r);
 #undef VMX_LOAD8
 	}
-	if (VMX_AcIsZero(r, prep))
+	if (tryZero && VMX_AcIsZero(r, prep))
 	{
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
 		return true;
@@ -887,6 +887,8 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
 	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
+	int zeroScore = 0;
+	unsigned zeroProbe = 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -911,7 +913,18 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			}
 			int16x8_t o[8];
 			short dcq;
-			if (VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq))
+			// The zero test pays off where blocks without AC are common (smooth or lower quality
+			// images) and costs a little where they are rare. A score of recent outcomes decides
+			// when to run it, and a probe every 32 blocks notices when they come back.
+			const bool tryZero = zeroScore >= 0 || ++zeroProbe >= 32;
+			if (tryZero) zeroProbe = 0;
+			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, tryZero);
+			if (tryZero)
+			{
+				const int score = zeroScore + (zeroAc ? 3 : -1);
+				zeroScore = score > 16 ? 16 : score < -16 ? -16 : score;
+			}
+			if (zeroAc)
 			{
 				dc = dcq;
 				mIndex = 0;
@@ -1006,11 +1019,39 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+// The encode matrix changes only with the quality, yet every slice of every plane asks for its
+// prepared form, and the zero thresholds alone take 63 divisions. Keep the last one per thread and
+// reuse it while the matrix is unchanged.
+static inline void VMX_PrepareFdctMatrixCached(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
+{
+	struct Cache
+	{
+		alignas(16) uint16_t key[192];
+		VMX_FdctMatrixNeon prep;
+		bool valid;
+	};
+	static thread_local Cache cache;
+	if (cache.valid)
+	{
+		uint16x8_t diff = vdupq_n_u16(0);
+		for (int i = 0; i < 192; i += 8) diff = vorrq_u16(diff, veorq_u16(vld1q_u16(cache.key + i), vld1q_u16(matrix + i)));
+		if (vmaxvq_u16(diff) == 0)
+		{
+			prep = cache.prep;
+			return;
+		}
+	}
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+	memcpy(cache.key, matrix, sizeof(cache.key));
+	cache.prep = prep;
+	cache.valid = true;
+}
+
 template <bool DupRows>
 static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	// Only the luma and alpha planes are centered (addVal -128) and DupRows is chroma only.
 	const bool centered = !DupRows && (pPlane->Index == 0 || pPlane->Index == 3);
 	if (!fdctMatrix.magFits)
@@ -1085,7 +1126,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	if (plane.Index == 0 || plane.Index == 3) addVal = -512;
 
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	const uint16_t* matrix = fdctMatrix.m;
 
 	uint64_t nz;
