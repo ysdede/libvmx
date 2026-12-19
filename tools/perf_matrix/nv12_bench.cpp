@@ -59,11 +59,12 @@ static void MakeBgra(std::vector<BYTE>& p, int w, int h, const std::string& cont
 }
 
 int main(int argc, char** argv) {
-	int threads = 1, iters = 60; bool rc = false; std::string content = "camera", fmt = "nv12"; int w = 1920, h = 1080;
+	int threads = 1, iters = 60, fixq = 85; bool rc = false; std::string content = "camera", fmt = "nv12"; int w = 1920, h = 1080;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--threads") threads = atoi(argv[++i]);
 		else if (a == "--iters") iters = atoi(argv[++i]);
+		else if (a == "--q") fixq = atoi(argv[++i]);
 		else if (a == "--rc") rc = true;
 		else if (a == "--content") content = argv[++i];
 		else if (a == "--fmt") fmt = argv[++i];
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
 	std::vector<BYTE> out((size_t)w * h * 4);
 	std::vector<double> t; int n = 0; uint64_t hash = 0;
 	for (int i = 0; i < iters + 5; i++) {
-		if (!rc) VMX_SetQuality(inst, 85);
+		if (!rc) VMX_SetQuality(inst, fixq);
 		double t0 = NowMs();
 		VMX_ERR e;
 		if (fmt == "nv12") e = VMX_EncodeNV12(inst, Y.data(), w, UV.data(), w, 0);

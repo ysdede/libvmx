@@ -708,7 +708,7 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
-static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq)
+static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
 {
 	int16x8_t r[8];
 	if (DupRows) VMX_FdctColDup(src, stride, r);
@@ -719,7 +719,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		VMX_FdctCol<SHIFT_FRW_COL>(VMX_LOAD8(0), VMX_LOAD8(1), VMX_LOAD8(2), VMX_LOAD8(3), VMX_LOAD8(4), VMX_LOAD8(5), VMX_LOAD8(6), VMX_LOAD8(7), r);
 #undef VMX_LOAD8
 	}
-	if (VMX_AcIsZero(r, prep))
+	if (tryZero && VMX_AcIsZero(r, prep))
 	{
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
 		return true;
@@ -842,6 +842,9 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 }
 
 // Nonzero AC count above which a block is zigzagged in registers before the entropy pass.
+#ifndef VMX_EXP_ZP
+#define VMX_EXP_ZP 1
+#endif
 #ifndef VMX_ZZ_DENSE
 #define VMX_ZZ_DENSE 12
 #endif
@@ -887,6 +890,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
 	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
+	bool tryZero = true;
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -911,7 +915,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			}
 			int16x8_t o[8];
 			short dcq;
-			if (VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq))
+			if (VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, VMX_EXP_ZP ? tryZero : true))
 			{
 				dc = dcq;
 				mIndex = 0;
@@ -934,6 +938,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 			}
 			}
+			tryZero = mIndex == 0;
 			dc += dcround;
 			dc >>= dcshift;
 
