@@ -53,19 +53,12 @@ jobs:
                   bgra.tofile(f[:-4] + ('_n%d' % sig) + '.bgra')
           PY
           ls photos | head -30
-      - name: Counters
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for f in p1043_n0 p1025_n3; do for v in zs a3 a4; do
-            echo "### counters $v $f"
-            sudo perf stat -e cycles,instructions,branch-misses bld-$v/vmx_nv12_bench --content file:photos/$f.bgra --rc --iters 200 2>&1 | grep -E "cycles|instructions|branch"
-          done; done
       - name: Measure
         run: |
           for r in 1 2; do
           for f in photos/*.bgra cam gfx nat cam85; do
           case $f in cam) a="--content camera --rc";; gfx) a="--content graphics --rc";; nat) a="--content natural --rc";; cam85) a="--content camera --q 85";; *) a="--content file:$f --rc";; esac
-          for v in zs a3 a4; do
-            echo "### $v $f"; bld-$v/vmx_nv12_bench $a --threads 1 --iters 41 | grep "^|" | tail -1
+          echo "### zs1 $f"; bld-zs/vmx_nv12_bench $a --threads 1 --iters 41 | grep "^|" | tail -1
+          for v in zs v59 a3 a4; do
+            echo "### $v $f"; bld-$v/vmx_nv12_bench $a --threads 4 --iters 61 | grep "^|" | tail -1
           done; done; done
