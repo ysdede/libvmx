@@ -786,6 +786,70 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 #ifndef VMX_EXP_ACC
 #define VMX_EXP_ACC 0
 #endif
+#if VMX_EXP_ACC == 3
+struct VMX_ZeroPackTable { uint32_t v[64]; };
+static constexpr VMX_ZeroPackTable VMX_MakeZeroPack()
+{
+	VMX_ZeroPackTable t{};
+	// Same codes as GolombZeroCodeLut: a run r >= 1 is a 1 followed by r in 2 * floor(log2 r) + 1 bits.
+	for (uint32_t r = 1; r < 64; r++)
+	{
+		uint32_t lg = 0;
+		while ((r >> (lg + 1)) != 0) lg++;
+		const uint32_t len = 2 * lg + 2;
+		t.v[r] = (r | (1u << (len - 1))) | (len << 16);
+	}
+	return t;
+}
+alignas(64) static constexpr VMX_ZeroPackTable kZeroPack = VMX_MakeZeroPack();
+
+// Dense block in zigzag order with the code length of every value precomputed.
+static VMX_FORCEINLINE short* VMX_EncodeAcDense(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, const uint8_t* lens, uint64_t mIndex)
+{
+	uint64_t nz;
+	uint32_t bc;
+	short* pos = TempBlock;
+	mIndex = VMX_BitReverse64(mIndex);
+	nz = __lzcnt64(mIndex);
+	numZeros += nz;
+	EncodeZeros(dataAC);
+	EmitBitsAC(dataAC);
+	EncodeValue(dataAC, *pos);
+	pos++;
+	mIndex <<= nz;
+	mIndex <<= 1;
+	EmitBitsAC(dataAC);
+	unsigned i = (unsigned)(pos - TempBlock);
+	while (mIndex)
+	{
+		nz = __lzcnt64(mIndex);
+		i += (unsigned)nz;
+		uint32_t z = kZeroPack.v[nz];
+		uint32_t lv = lens[i];
+		int len = (int)(z >> 16) + (int)lv;
+		uint64_t c = ((uint64_t)(z & 0xFFFF) << lv) | (uint16_t)TempBlock[i];
+		i++;
+		mIndex <<= nz + 1;
+		for (int k = 0; k < 2 && mIndex; k++)
+		{
+			uint64_t nz2 = __lzcnt64(mIndex);
+			const unsigned j = i + (unsigned)nz2;
+			uint32_t z2 = kZeroPack.v[nz2];
+			uint32_t lv2 = lens[j];
+			const int len2 = (int)(z2 >> 16) + (int)lv2;
+			if (len + len2 > 56) break;
+			c = (c << len2) | ((uint64_t)(z2 & 0xFFFF) << lv2) | (uint16_t)TempBlock[j];
+			len += len2;
+			i = j + 1;
+			mIndex <<= nz2 + 1;
+		}
+		dataAC.BitsLeft -= len;
+		dataAC.Temp |= c << (dataAC.BitsLeft & 63);
+		EmitBitsAC(dataAC);
+	}
+	return TempBlock + i;
+}
+#endif
 template <bool Natural>
 static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex)
 {
@@ -1052,7 +1116,19 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				VMX_ZigzagBlock(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z);
 				for (int i = 0; i < 8; i++) vst1q_s16(TempBlock + 8 * i, z[i]);
+#if VMX_EXP_ACC == 3
+				alignas(16) uint8_t lens[64];
+				const int16x8_t c31 = vdupq_n_s16(31);
+				for (int i = 0; i < 8; i += 2)
+				{
+					int16x8_t l0 = vsubq_s16(c31, vshlq_n_s16(vreinterpretq_s16_u16(vclzq_u16(vreinterpretq_u16_s16(z[i]))), 1));
+					int16x8_t l1 = vsubq_s16(c31, vshlq_n_s16(vreinterpretq_s16_u16(vclzq_u16(vreinterpretq_u16_s16(z[i + 1]))), 1));
+					vst1q_u8(lens + 8 * i, vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(l0)), vmovn_u16(vreinterpretq_u16_s16(l1))));
+				}
+				pos = VMX_EncodeAcDense(dataAC, numZeros, TempBlock, lens, mIndex);
+#else
 				pos = VMX_EncodeAcValues<false>(dataAC, numZeros, TempBlock, mIndex);
+#endif
 			}
 			else
 			{
