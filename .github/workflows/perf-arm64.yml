@@ -34,7 +34,8 @@ jobs:
           ba() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/../sacc/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           rm -rf ../ssp && cp -r ../szs ../ssp && cp exp/thread_tasks_spin.h ../ssp/src/thread_tasks.h
           bp() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/../ssp/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
-          bp sp "-DVMX_EXP_SPIN_US=50 -DVMX_EXP_WSPIN_US=0"
+          git worktree add -q ../smst 46eb4d5 && bs mst $PWD/../smst/src
+          git worktree add -q ../stl 6494718 && bs tl $PWD/../stl/src
           rm -rf ../ssch && cp -r ../szs ../ssch && cp exp/vmxcodec_sched.cpp ../ssch/src/vmxcodec.cpp
           cmake -S tools/perf_matrix -B bld-sch -DVMX_SRC=$PWD/../ssch/src -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-sch --parallel --target vmx_nv12_bench > /dev/null 2>&1
           ls -d bld-*
@@ -62,7 +63,5 @@ jobs:
           for r in 1 2; do
           for f in photos/p1015_n0.bgra photos/p1015_n3.bgra photos/p1043_n0.bgra photos/p1043_n3.bgra photos/p1069_n0.bgra photos/p1084_n3.bgra cam nat; do
           case $f in cam) a="--content camera --rc";; nat) a="--content natural --rc";; *) a="--content file:$f --rc";; esac
-          m zs zs "$a" 4 "" "X=1"
-          for b in 0 1 2; do m sch n0b$b "$a" 4 "" "VMX_SLOWN=0 VMX_BACKOFF=$b"; done
-          for n in 2 3; do for x in 3 4; do for b in 0 1 2; do m sch n${n}x${x}b$b "$a" 4 "" "VMX_SLOWN=$n VMX_SLOWX=$x VMX_BACKOFF=$b"; done; done; done
+          for v in mst tl; do m $v ${v}1 "$a" 1 "" "X=1"; m $v $v "$a" 4 "" "X=1"; m $v ${v}g "$a" 4 "--gap 16000" "X=1"; done
           done; done
