@@ -314,8 +314,10 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 // The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define VMX_FORCEINLINE __forceinline
+#define VMX_NOINLINE __declspec(noinline)
 #else
 #define VMX_FORCEINLINE inline __attribute__((always_inline))
+#define VMX_NOINLINE __attribute__((noinline))
 #endif
 // Reorder a block from the row pass layout (index column * 8 + row) to zigzag order.
 static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
@@ -703,6 +705,80 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 	return diff ? -1 : (int)(first & 0xFFFF);
 }
 
+// Write the AC values of one block whose nonzero bitmap (zigzag order, DC bit clear) is mIndex.
+// Natural: TempBlock is in row pass order and is read through kZzStore; else in zigzag order.
+// Returns the position after the last value written.
+template <bool Natural>
+static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex)
+{
+#define VMX_AC_VALUE(p) (Natural ? VMX_ZZ(p) : *(p))
+	uint64_t nz;
+	uint32_t bc;
+	short* pos = TempBlock;
+
+	// Walk the bitmap from the top so each run is a single clz.
+	mIndex = VMX_BitReverse64(mIndex);
+	nz = __lzcnt64(mIndex);
+	numZeros += nz;
+	EncodeZeros(dataAC);
+	EmitBitsAC(dataAC);
+	EncodeValue(dataAC, VMX_AC_VALUE(pos));
+	pos++;
+	mIndex <<= nz;
+	mIndex <<= 1;
+	EmitBitsAC(dataAC);
+	while (mIndex)
+	{
+		nz = __lzcnt64(mIndex);
+		pos += nz;
+		// Two (zero run, value) pairs in one write when they fit in 56 bits; EmitBitsAC
+		// always leaves at least 57 free.
+		const GolombZeroCodeLookup z1 = GolombZeroCodeLut[nz];
+		const uint32_t v1 = (uint16_t)VMX_AC_VALUE(pos);
+		const int l1v = 63 - 2 * (int)__lzcnt(v1);
+		const int len1 = z1.length + l1v;
+		const uint64_t c1 = ((uint64_t)z1.value << l1v) | v1;
+		pos++;
+		mIndex <<= nz + 1;
+		if (mIndex)
+		{
+			uint64_t nz2 = __lzcnt64(mIndex);
+			const GolombZeroCodeLookup z2 = GolombZeroCodeLut[nz2];
+			const uint32_t v2 = (uint16_t)VMX_AC_VALUE(pos + nz2);
+			const int l2v = 63 - 2 * (int)__lzcnt(v2);
+			const int len2 = z2.length + l2v;
+			if (len1 + len2 <= 56)
+			{
+				const uint64_t c2 = ((uint64_t)z2.value << l2v) | v2;
+				pos += nz2 + 1;
+				mIndex <<= nz2 + 1;
+				dataAC.BitsLeft -= len1 + len2;
+				dataAC.Temp |= ((c1 << len2) | c2) << (dataAC.BitsLeft & 63);
+				EmitBitsAC(dataAC);
+				continue;
+			}
+		}
+		dataAC.BitsLeft -= len1;
+		dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
+		EmitBitsAC(dataAC);
+	}
+#undef VMX_AC_VALUE
+	return pos;
+}
+
+// Write count DC codes of "11" (a zero DC difference), up to 28 per store.
+static VMX_NOINLINE void VMX_WriteDcZeroRun(VMX_SLICE_DATA& data, uint32_t count)
+{
+	while (count)
+	{
+		const int k = count > 28 ? 28 : (int)count;
+		data.BitsLeft -= 2 * k;
+		data.Temp |= ((1ULL << (2 * k)) - 1) << (data.BitsLeft & 63);
+		EmitBitsMax(data);
+		count -= k;
+	}
+}
+
 #ifndef VMX_DC_RUN
 #define VMX_DC_RUN 1
 #endif
@@ -753,12 +829,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// Flat blocks that repeat the previous DC each code as the 2-bit "11"; they are counted
 	// here and written together.
 	uint32_t dcZeroRun = 0;
-#define VMX_FLUSH_DC_RUN() while (dcZeroRun) { \
-		const int k_ = dcZeroRun > 28 ? 28 : (int)dcZeroRun; \
-		dataDC.BitsLeft -= 2 * k_; \
-		dataDC.Temp |= ((1ULL << (2 * k_)) - 1) << (dataDC.BitsLeft & 63); \
-		EmitBitsMax(dataDC); \
-		dcZeroRun -= k_; }
+#define VMX_FLUSH_DC_RUN() if (dcZeroRun) { VMX_WriteDcZeroRun(dataDC, dcZeroRun); dcZeroRun = 0; }
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -804,7 +875,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			dc >>= dcshift;
 
 #if VMX_DC_RUN
-			if (dcZeroRun) VMX_FLUSH_DC_RUN();
+			VMX_FLUSH_DC_RUN();
 #endif
 			VMX_EncodeDCBranchless(dataDC, (dc - dcPred));
 			dcPred = dc;
@@ -841,55 +912,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				VMX_ZigzagBlock(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z);
 				for (int i = 0; i < 8; i++) vst1q_s16(TempBlock + 8 * i, z[i]);
-				pos = TempBlock;
-				end = pos + 64;
-
-				// Walk the bitmap from the top so each run is a single clz.
-				mIndex = VMX_BitReverse64(mIndex);
-				nz = __lzcnt64(mIndex);
-				numZeros += nz;
-				EncodeZeros(dataAC);
-				EmitBitsAC(dataAC);
-				EncodeValue(dataAC, pos[0]);
-				pos++;
-				mIndex <<= nz;
-				mIndex <<= 1;
-				EmitBitsAC(dataAC);
-				while (mIndex)
-				{
-					nz = __lzcnt64(mIndex);
-					pos += nz;
-					// Two (zero run, value) pairs in one write when they fit in 56 bits; EmitBitsAC
-					// always leaves at least 57 free.
-					const GolombZeroCodeLookup z1 = GolombZeroCodeLut[nz];
-					const uint32_t v1 = (uint16_t)pos[0];
-					const int l1v = 63 - 2 * (int)__lzcnt(v1);
-					const int len1 = z1.length + l1v;
-					const uint64_t c1 = ((uint64_t)z1.value << l1v) | v1;
-					pos++;
-					mIndex <<= nz + 1;
-					if (mIndex)
-					{
-						uint64_t nz2 = __lzcnt64(mIndex);
-						const GolombZeroCodeLookup z2 = GolombZeroCodeLut[nz2];
-						const uint32_t v2 = (uint16_t)pos[nz2];
-						const int l2v = 63 - 2 * (int)__lzcnt(v2);
-						const int len2 = z2.length + l2v;
-						if (len1 + len2 <= 56)
-						{
-							const uint64_t c2 = ((uint64_t)z2.value << l2v) | v2;
-							pos += nz2 + 1;
-							mIndex <<= nz2 + 1;
-							dataAC.BitsLeft -= len1 + len2;
-							dataAC.Temp |= ((c1 << len2) | c2) << (dataAC.BitsLeft & 63);
-							EmitBitsAC(dataAC);
-							continue;
-						}
-					}
-					dataAC.BitsLeft -= len1;
-					dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
-					EmitBitsAC(dataAC);
-				}
+				pos = VMX_EncodeAcValues<false>(dataAC, numZeros, TempBlock, mIndex);
 			}
 			else
 			{
@@ -901,56 +924,9 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				_mm_store_si128((__m128i*) & TempBlock[40], a5);
 				_mm_store_si128((__m128i*) & TempBlock[48], a6);
 				_mm_store_si128((__m128i*) & TempBlock[56], a7);
-				pos = TempBlock;
-				end = pos + 64;
-
-				// Walk the bitmap from the top so each run is a single clz.
-				mIndex = VMX_BitReverse64(mIndex);
-				nz = __lzcnt64(mIndex);
-				numZeros += nz;
-				EncodeZeros(dataAC);
-				EmitBitsAC(dataAC);
-				EncodeValue(dataAC, VMX_ZZ(pos));
-				pos++;
-				mIndex <<= nz;
-				mIndex <<= 1;
-				EmitBitsAC(dataAC);
-				while (mIndex)
-				{
-					nz = __lzcnt64(mIndex);
-					pos += nz;
-					// Two (zero run, value) pairs in one write when they fit in 56 bits; EmitBitsAC
-					// always leaves at least 57 free.
-					const GolombZeroCodeLookup z1 = GolombZeroCodeLut[nz];
-					const uint32_t v1 = (uint16_t)VMX_ZZ(pos);
-					const int l1v = 63 - 2 * (int)__lzcnt(v1);
-					const int len1 = z1.length + l1v;
-					const uint64_t c1 = ((uint64_t)z1.value << l1v) | v1;
-					pos++;
-					mIndex <<= nz + 1;
-					if (mIndex)
-					{
-						uint64_t nz2 = __lzcnt64(mIndex);
-						const GolombZeroCodeLookup z2 = GolombZeroCodeLut[nz2];
-						const uint32_t v2 = (uint16_t)VMX_ZZ(pos + nz2);
-						const int l2v = 63 - 2 * (int)__lzcnt(v2);
-						const int len2 = z2.length + l2v;
-						if (len1 + len2 <= 56)
-						{
-							const uint64_t c2 = ((uint64_t)z2.value << l2v) | v2;
-							pos += nz2 + 1;
-							mIndex <<= nz2 + 1;
-							dataAC.BitsLeft -= len1 + len2;
-							dataAC.Temp |= ((c1 << len2) | c2) << (dataAC.BitsLeft & 63);
-							EmitBitsAC(dataAC);
-							continue;
-						}
-					}
-					dataAC.BitsLeft -= len1;
-					dataAC.Temp |= c1 << (dataAC.BitsLeft & 63);
-					EmitBitsAC(dataAC);
-				}
+				pos = VMX_EncodeAcValues<true>(dataAC, numZeros, TempBlock, mIndex);
 			}
+			end = TempBlock + 64;
 			numZeros = end - pos;
 
 		}
