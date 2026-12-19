@@ -817,6 +817,8 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 template <bool Natural>
 static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex)
 {
+	// Upper bound only: write no AC bits.
+	if (mIndex) { (void)dataAC; (void)numZeros; return TempBlock + 64 - __lzcnt64(mIndex); }
 #define VMX_AC_VALUE(p) (Natural ? VMX_ZZ(p) : *(p))
 	uint64_t nz;
 	uint32_t bc;
@@ -946,9 +948,9 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			if ((x & 63) == 0) VMX_PrefetchRows<DupRows ? 4 : 8>(src, stride);
 			const int key = VMX_FlatBlockKey8<DupRows ? 4 : 8>(src, stride);
 			src += 8;
-			VMX_FLUSH_AC();
 			if (key >= 0 && key == flatKey)
 			{
+				VMX_FLUSH_AC();
 				if (flatDc == dcPred && dcZeroRun < 12)
 				{
 					dcZeroRun++;
@@ -989,6 +991,8 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				dc = vgetq_lane_s16(o[0], 0);
 				mIndex = VMX_AcMaskNat(o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
 			}
+			// The previous block's AC values, now that this block's transform is on its way.
+			VMX_FLUSH_AC();
 			dc += dcround;
 			dc >>= dcshift;
 

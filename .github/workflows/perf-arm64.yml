@@ -27,7 +27,7 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           git worktree add -q ../szs f06779f
           bs zs $PWD/../szs/src
-          for x in pp pf; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
+          for x in sab pp p9; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
           ls -d bld-*
       - name: Photos
         run: |
@@ -46,28 +46,12 @@ jobs:
                   bgra.tofile(f[:-4] + ('_n%d' % sig) + '.bgra')
           PY
           ls photos | head -30
-      - name: Profile
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          cmake -S tools/perf_matrix -B bld-sg -DVMX_SRC=$PWD/../spp/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g" > /dev/null && cmake --build bld-sg --parallel --target vmx_nv12_bench > /dev/null 2>&1
-          for f in p1043_n0 p1025_n3; do
-            echo "### profile $f"
-            sudo perf record -q -o p_$f.data bld-sg/vmx_nv12_bench --content file:photos/$f.bgra --rc --fmt nv12 --threads 1 --iters 300 > /dev/null 2>&1
-            sudo perf report -i p_$f.data --no-children --sort symbol --stdio 2>/dev/null | grep -E "^ +[0-9]" | head -12
-          done
-          sudo perf report -i p_p1043_n0.data --no-children --sort symbol --stdio 2>/dev/null | grep -E "^ +[0-9]" | head -3 | sed -E 's/.*\] //; s/ +- +- *$//' > syms.txt
-          cat syms.txt
-          while read -r sym; do
-            echo "### annotate $sym"
-            sudo perf annotate -i p_p1043_n0.data --stdio --no-source -s "$sym" 2>/dev/null | grep -E "^ +[0-9]+\.[0-9]+ +:" || true
-          done < syms.txt
       - name: Measure
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
-          for r in 1 2; do
+          for r in 1; do
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in pp pf; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in sab pp p9; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
