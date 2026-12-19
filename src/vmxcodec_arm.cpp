@@ -167,8 +167,37 @@ alignas(16) static const uint8_t kZigZag[16][16] = {
 	{ 28, 29, 14, 15, 30, 31, 44, 45, 58, 59, 60, 61, 46, 47, 62, 63 },
 };
 
+// SVE2 has a 16-bit unsigned multiply-high (UMULH) that NEON lacks. The quantizer runs it twice
+// per vector of coefficients, and NEON needs two widening multiplies and an unzip for each, so
+// processors with SVE2 run a copy of the 8-bit encode loop that uses it (see VMX_HasSve2). The
+// register operands are the NEON ones: with SVE, V n is the low 128 bits of Z n, and the high
+// lanes that a longer vector length would add are never read.
+#if defined(__clang__) && defined(__aarch64__) && defined(__linux__)
+#define VMX_ARM_SVE2 1
+#include <sys/auxv.h>
+#ifndef HWCAP2_SVE2
+#define HWCAP2_SVE2 (1 << 1)
+#endif
+static bool VMX_HasSve2()
+{
+	static const bool has = (getauxval(AT_HWCAP2) & HWCAP2_SVE2) != 0;
+	return has;
+}
+#else
+static bool VMX_HasSve2() { return false; }
+#endif
+
+template <bool Sve2 = false>
 static inline int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
 {
+#if defined(VMX_ARM_SVE2)
+	if (Sve2)
+	{
+		int16x8_t r;
+		__asm__(".arch_extension sve2\n\tumulh %z0.h, %z1.h, %z2.h" : "=w"(r) : "w"(a), "w"(b));
+		return r;
+	}
+#endif
 	uint16x8_t ua = vreinterpretq_u16_s16(a);
 	uint32x4_t lo = vmull_u16(vget_low_u16(ua), vget_low_u16(b));
 	uint32x4_t hi = vmull_high_u16(ua, b);
@@ -303,26 +332,26 @@ static inline int16x8_t VMX_OpaqueZero()
 
 // Quantize one vector of 8 coefficients. matrix rows are 64 entries apart:
 // correction, reciprocal, then scale (or the shift count that replaces it).
-template <bool ScaleIsShift>
+template <bool ScaleIsShift, bool Sve2 = false>
 static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 {
 	// |x| + correction in one SABA: the absolute difference with 0 wraps -32768 to 0x8000 like ABS.
 	int16x8_t b = vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero());
-	b = VMX_MulHiU16(b, vld1q_u16(matrix + 64));
+	b = VMX_MulHiU16<Sve2>(b, vld1q_u16(matrix + 64));
 	if (ScaleIsShift) b = vreinterpretq_s16_u16(vshlq_u16(vreinterpretq_u16_s16(b), vld1q_s16((const int16_t*)matrix + 128)));
-	else b = VMX_MulHiU16(b, vld1q_u16(matrix + 128));
+	else b = VMX_MulHiU16<Sve2>(b, vld1q_u16(matrix + 128));
 	return vmulq_s16(b, vmaxq_s16(vminq_s16(x, vdupq_n_s16(1)), vdupq_n_s16(-1)));
 }
 
 // 2 * |q| + (q >= 0) for the quantized q of VMX_FdctQuant, valid while |q| <= 16383
 // (VMX_FdctMatrixNeon::magFits). For q = 0 it is 0 or 1, which the caller ignores.
-template <bool ScaleIsShift>
+template <bool ScaleIsShift, bool Sve2 = false>
 static inline int16x8_t VMX_FdctQuantMag(int16x8_t x, const uint16_t* matrix)
 {
 	uint16x8_t b = vreinterpretq_u16_s16(vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero()));
-	b = vreinterpretq_u16_s16(VMX_MulHiU16(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 64)));
+	b = vreinterpretq_u16_s16(VMX_MulHiU16<Sve2>(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 64)));
 	if (ScaleIsShift) b = vshlq_u16(b, vld1q_s16((const int16_t*)matrix + 128));
-	else b = vreinterpretq_u16_s16(VMX_MulHiU16(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 128)));
+	else b = vreinterpretq_u16_s16(VMX_MulHiU16<Sve2>(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 128)));
 	return vreinterpretq_s16_u16(vsliq_n_u16(vcgezq_s16(x), b, 1));
 }
 
@@ -379,7 +408,7 @@ static inline int16x8_t VMX_FdctRowOut2(int16x8_t v0, int16x8_t c0, int16x8_t v1
 // Centered: the samples are in -128..127, so the even sums below fit in 16 bits.
 // DcBias: the caller took 8192 off r0 to center 0..255 samples (see VMX_FdctEncode8); add the
 // row pass's share of it back to the DC.
-template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false, bool DcBias = false>
+template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false, bool DcBias = false, bool Sve2 = false>
 static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
 	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const uint16_t* matrix, int16x8_t* out)
 {
@@ -433,24 +462,24 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	// Quantize: sign(x) * mulhi(mulhi(|x| + corr, recip), scale).
 	if (Mag)
 	{
-		out[0] = VMX_FdctQuantMag<ScaleIsShift>(y0, matrix + 0);
-		out[1] = VMX_FdctQuantMag<ScaleIsShift>(y1, matrix + 8);
-		out[2] = VMX_FdctQuantMag<ScaleIsShift>(y2, matrix + 16);
-		out[3] = VMX_FdctQuantMag<ScaleIsShift>(y3, matrix + 24);
-		out[4] = VMX_FdctQuantMag<ScaleIsShift>(y4, matrix + 32);
-		out[5] = VMX_FdctQuantMag<ScaleIsShift>(y5, matrix + 40);
-		out[6] = VMX_FdctQuantMag<ScaleIsShift>(y6, matrix + 48);
-		out[7] = VMX_FdctQuantMag<ScaleIsShift>(y7, matrix + 56);
+		out[0] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y0, matrix + 0);
+		out[1] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y1, matrix + 8);
+		out[2] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y2, matrix + 16);
+		out[3] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y3, matrix + 24);
+		out[4] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y4, matrix + 32);
+		out[5] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y5, matrix + 40);
+		out[6] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y6, matrix + 48);
+		out[7] = VMX_FdctQuantMag<ScaleIsShift, Sve2>(y7, matrix + 56);
 		return;
 	}
-	y0 = VMX_FdctQuant<ScaleIsShift>(y0, matrix + 0);
-	y1 = VMX_FdctQuant<ScaleIsShift>(y1, matrix + 8);
-	y2 = VMX_FdctQuant<ScaleIsShift>(y2, matrix + 16);
-	y3 = VMX_FdctQuant<ScaleIsShift>(y3, matrix + 24);
-	y4 = VMX_FdctQuant<ScaleIsShift>(y4, matrix + 32);
-	y5 = VMX_FdctQuant<ScaleIsShift>(y5, matrix + 40);
-	y6 = VMX_FdctQuant<ScaleIsShift>(y6, matrix + 48);
-	y7 = VMX_FdctQuant<ScaleIsShift>(y7, matrix + 56);
+	y0 = VMX_FdctQuant<ScaleIsShift, Sve2>(y0, matrix + 0);
+	y1 = VMX_FdctQuant<ScaleIsShift, Sve2>(y1, matrix + 8);
+	y2 = VMX_FdctQuant<ScaleIsShift, Sve2>(y2, matrix + 16);
+	y3 = VMX_FdctQuant<ScaleIsShift, Sve2>(y3, matrix + 24);
+	y4 = VMX_FdctQuant<ScaleIsShift, Sve2>(y4, matrix + 32);
+	y5 = VMX_FdctQuant<ScaleIsShift, Sve2>(y5, matrix + 40);
+	y6 = VMX_FdctQuant<ScaleIsShift, Sve2>(y6, matrix + 48);
+	y7 = VMX_FdctQuant<ScaleIsShift, Sve2>(y7, matrix + 56);
 
 	if (!Zig)
 	{
@@ -770,20 +799,21 @@ static VMX_FORCEINLINE bool VMX_AcIsZero(const int16x8_t* r, const VMX_FdctMatri
 
 // The quantized DC alone, as the row pass computes it: y0 = (n * (s0 + s1 + s2 + s3) + round) >> 16
 // with n = 16384 in row 0 and s the saturated pair sums of the column pass's first row.
-template <bool ScaleIsShift>
+template <bool ScaleIsShift, bool Sve2>
 static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 {
 	int16x8_t rev = vrev64q_s16(r0);
 	rev = vextq_s16(rev, rev, 4);
 	const int32_t sum = vaddlv_s16(vget_low_s16(vqaddq_s16(r0, rev)));
 	const int16_t y0 = (int16_t)((sum * 16384 + RND_FRW_ROW) >> 16);
-	return vgetq_lane_s16(VMX_FdctQuant<ScaleIsShift>(vdupq_n_s16(y0), matrix), 0);
+	const int16x8_t q = VMX_FdctQuant<ScaleIsShift, Sve2>(vdupq_n_s16(y0), matrix);
+	return vgetq_lane_s16(q, 0);
 }
 
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
 // Chroma: 0..255 samples with no addVal (the U and V planes), centered here before the row pass.
-template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma, bool Sve2>
 static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, int16x8_t* out, short& dcq, bool tryZero)
 {
 	int16x8_t r[8];
@@ -792,7 +822,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 	else VMX_FdctCol8<!Chroma>(src, stride, r);
 	if (tryZero && VMX_AcIsZero(r, prep))
 	{
-		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
+		dcq = VMX_DcOnly<ScaleIsShift, Sve2>(r[0], prep.m);
 		return true;
 	}
 	// Chroma is 0..255 with no addVal. Centering it here, after the zero test and DcOnly that
@@ -803,7 +833,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 	// (16384 * 4 * 16384) >> 16 = 16384 with no rounding change, which DcBias adds back.
 	// r0 stays in -8192..8128, the range luma has, so the 16-bit sums cannot wrap.
 	if (Chroma) r[0] = vsubq_s16(r[0], vdupq_n_s16(8192));
-	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma, Sve2>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
 	return false;
 }
 
@@ -931,7 +961,7 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 // Centered: luma, where the row pass can use its 16-bit even sums. Chroma: see VMX_FdctEncode8.
 // Kept out of line: with all eight variants inlined into VMX_EncodePlane8 the luma loop came out
 // about 1% slower on Neoverse-N2.
-template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma, bool Sve2>
 static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
 {
 	VMX_PLANE plane = *pPlane;
@@ -1015,7 +1045,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			// when to run it, and a probe every 32 blocks notices when they come back.
 			const bool tryZero = zeroScore >= 0 || ++zeroProbe >= 32;
 			if (tryZero) zeroProbe = 0;
-			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered, Chroma>(src - 8, stride, fdctMatrix, o, dcq, tryZero);
+			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered, Chroma, Sve2>(src - 8, stride, fdctMatrix, o, dcq, tryZero);
 			if (tryZero)
 			{
 				const int score = zeroScore + (zeroAc ? 3 : -1);
@@ -1141,6 +1171,18 @@ static inline void VMX_PrepareFdctMatrixCached(const unsigned short* matrix, VMX
 	cache.valid = true;
 }
 
+template <bool DupRows, bool Mag, bool Centered, bool Chroma>
+static void VMX_EncodePlane8Pick(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+{
+	if (VMX_HasSve2())
+	{
+		if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, Mag, Centered, Chroma, true>(instance, pPlane, s, fdctMatrix);
+		else VMX_EncodePlane8Blocks<DupRows, false, Mag, Centered, Chroma, true>(instance, pPlane, s, fdctMatrix);
+	}
+	else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, Mag, Centered, Chroma, false>(instance, pPlane, s, fdctMatrix);
+	else VMX_EncodePlane8Blocks<DupRows, false, Mag, Centered, Chroma, false>(instance, pPlane, s, fdctMatrix);
+}
+
 template <bool DupRows>
 static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
@@ -1150,23 +1192,13 @@ static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 	const bool chroma = DupRows || !(pPlane->Index == 0 || pPlane->Index == 3);
 	if (chroma)
 	{
-		if (!fdctMatrix.magFits)
-		{
-			if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, false, false, true>(instance, pPlane, s, fdctMatrix);
-			else VMX_EncodePlane8Blocks<DupRows, false, false, false, true>(instance, pPlane, s, fdctMatrix);
-		}
-		else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<DupRows, true, true, false, true>(instance, pPlane, s, fdctMatrix);
-		else VMX_EncodePlane8Blocks<DupRows, false, true, false, true>(instance, pPlane, s, fdctMatrix);
+		if (!fdctMatrix.magFits) VMX_EncodePlane8Pick<DupRows, false, false, true>(instance, pPlane, s, fdctMatrix);
+		else VMX_EncodePlane8Pick<DupRows, true, false, true>(instance, pPlane, s, fdctMatrix);
 	}
 	else if (!DupRows)
 	{
-		if (!fdctMatrix.magFits)
-		{
-			if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<false, true, false, false, false>(instance, pPlane, s, fdctMatrix);
-			else VMX_EncodePlane8Blocks<false, false, false, false, false>(instance, pPlane, s, fdctMatrix);
-		}
-		else if (fdctMatrix.scaleIsShift) VMX_EncodePlane8Blocks<false, true, true, true, false>(instance, pPlane, s, fdctMatrix);
-		else VMX_EncodePlane8Blocks<false, false, true, true, false>(instance, pPlane, s, fdctMatrix);
+		if (!fdctMatrix.magFits) VMX_EncodePlane8Pick<false, false, false, false>(instance, pPlane, s, fdctMatrix);
+		else VMX_EncodePlane8Pick<false, true, true, false>(instance, pPlane, s, fdctMatrix);
 	}
 }
 
