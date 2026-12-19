@@ -527,6 +527,59 @@ static VMX_FORCEINLINE void VMX_FdctCol(int16x8_t x0, int16x8_t x1, int16x8_t x2
 	r[7] = vqsubq_s16(tmp6, tp465);
 }
 
+// Column pass straight from 8-bit rows, with the same results as VMX_FdctCol<SHIFT_FRW_COL> on
+// the widened (and, when Center, -128 centered) rows. 8-bit input cannot saturate any stage of
+// that pass, so plain arithmetic matches it, and the pair sums and differences come from the bytes
+// in one widening op each. Centering cancels in every difference and only offsets r0.
+template <bool Center>
+static VMX_FORCEINLINE void VMX_FdctCol8(const BYTE* src, int stride, int16x8_t* r)
+{
+	const uint8x8_t a0 = vld1_u8(src), a1 = vld1_u8(src + stride), a2 = vld1_u8(src + 2 * stride), a3 = vld1_u8(src + 3 * stride);
+	const uint8x8_t a4 = vld1_u8(src + 4 * stride), a5 = vld1_u8(src + 5 * stride), a6 = vld1_u8(src + 6 * stride), a7 = vld1_u8(src + 7 * stride);
+	const int16x8_t x0m7 = vreinterpretq_s16_u16(vsubl_u8(a0, a7)), x07 = vreinterpretq_s16_u16(vaddl_u8(a0, a7));
+	const int16x8_t x1m6 = vreinterpretq_s16_u16(vsubl_u8(a1, a6)), x16 = vreinterpretq_s16_u16(vaddl_u8(a1, a6));
+	const int16x8_t x2m5 = vreinterpretq_s16_u16(vsubl_u8(a2, a5)), x25 = vreinterpretq_s16_u16(vaddl_u8(a2, a5));
+	const int16x8_t x3m4 = vreinterpretq_s16_u16(vsubl_u8(a3, a4)), x34 = vreinterpretq_s16_u16(vaddl_u8(a3, a4));
+
+	const int16x8_t tm03 = vshlq_n_s16(vsubq_s16(x07, x34), SHIFT_FRW_COL);
+	const int16x8_t tm12 = vshlq_n_s16(vsubq_s16(x16, x25), SHIFT_FRW_COL);
+	const int16x8_t tp03 = vaddq_s16(x07, x34), tp12 = vaddq_s16(x16, x25);
+	const int16x8_t r4 = vshlq_n_s16(vsubq_s16(tp03, tp12), SHIFT_FRW_COL);
+	const int16x8_t r0 = Center ? vmlaq_n_s16(vdupq_n_s16(-1024 * (1 << SHIFT_FRW_COL)), vaddq_s16(tp03, tp12), 1 << SHIFT_FRW_COL)
+		: vshlq_n_s16(vaddq_s16(tp03, tp12), SHIFT_FRW_COL);
+	const int16x8_t s1m6 = vshlq_n_s16(x1m6, SHIFT_FRW_COL + 1), s2m5 = vshlq_n_s16(x2m5, SHIFT_FRW_COL + 1);
+	const int16x8_t s3m4 = vshlq_n_s16(x3m4, SHIFT_FRW_COL), s0m7 = vshlq_n_s16(x0m7, SHIFT_FRW_COL);
+	const int16x8_t diff = vsubq_s16(s1m6, s2m5);
+	const int16x8_t sum = vaddq_s16(s1m6, s2m5);
+
+	const int16x8_t one = vdupq_n_s16(1);
+	const int16_t tan1h = (int16_t)FDCT_TAN1 / 2;
+	const int16_t tan2h = (int16_t)FDCT_TAN2 / 2;
+	const int16_t tan3h = (int16_t)FDCT_TAN3 / 2;
+	const int16_t sqrt2h = (int16_t)FDCT_SQRT2 / 2;
+
+	const int16x8_t r6 = vorrq_s16(vsubq_s16(vqdmulhq_n_s16(tm03, tan2h), tm12), one);
+	const int16x8_t r2 = vorrq_s16(vaddq_s16(vqdmulhq_n_s16(tm12, tan2h), tm03), one);
+	const int16x8_t tp65 = vorrq_s16(vqdmulhq_n_s16(sum, sqrt2h), one);
+	const int16x8_t tm65 = vqdmulhq_n_s16(diff, sqrt2h);
+
+	const int16x8_t tm465 = vsubq_s16(s3m4, tm65);
+	const int16x8_t tm765 = vsubq_s16(s0m7, tp65);
+	const int16x8_t tp765 = vaddq_s16(tp65, s0m7);
+	const int16x8_t tp465 = vaddq_s16(tm65, s3m4);
+
+	const int16x8_t tmp3 = vaddq_s16(vqdmulhq_n_s16(tm465, tan3h), tm465);
+	const int16x8_t tmp4 = vqdmulhq_n_s16(tp465, tan1h);
+	const int16x8_t tmp5 = vaddq_s16(vqdmulhq_n_s16(tm765, tan3h), tm765);
+	const int16x8_t tmp6 = vqdmulhq_n_s16(tp765, tan1h);
+
+	r[0] = r0; r[2] = r2; r[4] = r4; r[6] = r6;
+	r[1] = vaddq_s16(tmp4, tp765);
+	r[3] = vsubq_s16(tm765, tmp3);
+	r[5] = vaddq_s16(tm465, tmp5);
+	r[7] = vsubq_s16(tmp6, tp465);
+}
+
 template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false>
 static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
 	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
@@ -731,17 +784,12 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 // in dcq and out untouched, when every AC coefficient is zero.
 // Chroma: 0..255 samples with no addVal (the U and V planes), centered here before the row pass.
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
-static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
+static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, int16x8_t* out, short& dcq, bool tryZero)
 {
 	int16x8_t r[8];
 	if (DupRows) VMX_FdctColDup(src, stride, r);
-	else
-	{
-		const int16x8_t vadd = vdupq_n_s16(addVal);
-#define VMX_LOAD8(i) vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src + (i) * stride))), vadd)
-		VMX_FdctCol<SHIFT_FRW_COL>(VMX_LOAD8(0), VMX_LOAD8(1), VMX_LOAD8(2), VMX_LOAD8(3), VMX_LOAD8(4), VMX_LOAD8(5), VMX_LOAD8(6), VMX_LOAD8(7), r);
-#undef VMX_LOAD8
-	}
+	// Chroma planes have no addVal; luma and alpha are centered by -128.
+	else VMX_FdctCol8<!Chroma>(src, stride, r);
 	if (tryZero && VMX_AcIsZero(r, prep))
 	{
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
@@ -905,8 +953,6 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 	int dcshift = instance->DCShift;
 	int dcround = 0;
 	if (dcshift) dcround = 1 << (dcshift - 1);
-	int addVal = 0;
-	if (plane.Index == 0 || plane.Index == 3) addVal = -128;
 
 	const uint16_t* matrix = fdctMatrix.m;
 
@@ -951,7 +997,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			// when to run it, and a probe every 32 blocks notices when they come back.
 			const bool tryZero = zeroScore >= 0 || ++zeroProbe >= 32;
 			if (tryZero) zeroProbe = 0;
-			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered, Chroma>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, tryZero);
+			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered, Chroma>(src - 8, stride, fdctMatrix, o, dcq, tryZero);
 			if (tryZero)
 			{
 				const int score = zeroScore + (zeroAc ? 3 : -1);
