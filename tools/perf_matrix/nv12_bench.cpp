@@ -112,7 +112,7 @@ int main(int argc, char** argv) {
 		if (i == 4) hash = Fnv(out.data(), n);
 	}
 	std::sort(t.begin(), t.end());
-	printf("| %s | %s | %dx%d | T%d | %s | %.2f | %.2f | q%d | %d KB | %016llx |\n", fmt.c_str(), content.c_str(), w, h, threads, rc ? "rc" : "q85",
+	printf("| %s | %s | %dx%d | T%d | %s | %.3f | %.3f | q%d | %d KB | %016llx |\n", fmt.c_str(), content.c_str(), w, h, threads, rc ? "rc" : "q85",
 		t[t.size() / 2], t[0], VMX_GetQuality(inst), n / 1024, (unsigned long long)hash);
 	VMX_Destroy(inst);
 	return 0;
