@@ -2184,7 +2184,7 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 				uint64_t tf = ~0ull; int F = 0;
 				for (int k = 0; k < workers; k++) { uint64_t t = sliceNs[k].load(std::memory_order_relaxed); if (t && t < tf) tf = t; }
 				for (int k = 0; k < workers; k++) { uint64_t t = sliceNs[k].load(std::memory_order_relaxed); if (t && t * 4 <= tf * 5) F++; }
-				if (F > 0 && mine * 4 > tf * 5 && mine > (uint64_t)((R + F - 1) / F) * tf)
+				if (F > 0 && mine * 4 > tf * 5 && (backoff == 2 ? mine * (uint64_t)F > (uint64_t)R * tf : mine > (uint64_t)((R + F - 1) / F) * tf))
 				{
 					int a = active.load(std::memory_order_relaxed);
 					bool left = false;

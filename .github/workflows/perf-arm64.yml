@@ -63,7 +63,6 @@ jobs:
           for f in photos/p1015_n0.bgra photos/p1015_n3.bgra photos/p1043_n0.bgra photos/p1043_n3.bgra photos/p1069_n0.bgra photos/p1084_n3.bgra cam nat; do
           case $f in cam) a="--content camera --rc";; nat) a="--content natural --rc";; *) a="--content file:$f --rc";; esac
           m zs zs "$a" 4 "" "X=1"
-          m sp sp "$a" 4 "" "X=1"
-          for n in 0 1 2 3; do for b in 0 1; do m sch n${n}b$b "$a" 4 "" "VMX_SLOWN=$n VMX_SLOWX=3 VMX_BACKOFF=$b"; done; done
-          for b in 0 1; do m sch g2b$b "$a" 4 "--gap 16000" "VMX_SLOWN=2 VMX_SLOWX=3 VMX_BACKOFF=$b"; done
+          for b in 0 1 2; do m sch n0b$b "$a" 4 "" "VMX_SLOWN=0 VMX_BACKOFF=$b"; done
+          for n in 2 3; do for x in 3 4; do for b in 0 1 2; do m sch n${n}x${x}b$b "$a" 4 "" "VMX_SLOWN=$n VMX_SLOWX=$x VMX_BACKOFF=$b"; done; done; done
           done; done
