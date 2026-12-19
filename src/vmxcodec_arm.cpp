@@ -705,6 +705,18 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 	return vgetq_lane_s16(VMX_FdctQuant<ScaleIsShift>(vdupq_n_s16(y0), matrix), 0);
 }
 
+#ifndef VMX_EXP_COLD
+#define VMX_EXP_COLD 0
+#endif
+template <bool ScaleIsShift>
+__attribute__((noinline, cold)) static bool VMX_ZeroTestCold(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3, int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const VMX_FdctMatrixNeon& prep, short& dcq)
+{
+	const int16x8_t r[8] = { r0, r1, r2, r3, r4, r5, r6, r7 };
+	if (!VMX_AcIsZero(r, prep)) return false;
+	dcq = VMX_DcOnly<ScaleIsShift>(r0, prep.m);
+	return true;
+}
+
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
@@ -728,11 +740,16 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		VMX_FdctCol<SHIFT_FRW_COL>(VMX_LOAD8(0), VMX_LOAD8(1), VMX_LOAD8(2), VMX_LOAD8(3), VMX_LOAD8(4), VMX_LOAD8(5), VMX_LOAD8(6), VMX_LOAD8(7), r);
 #undef VMX_LOAD8
 	}
+#if VMX_EXP_COLD
+	if (__builtin_expect(tryZero, 0) && VMX_ZeroTestCold<ScaleIsShift>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep, dcq))
+		return true;
+#else
 	if (tryZero && VMX_AcIsZero(r, prep))
 	{
 		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
 		return true;
 	}
+#endif
 	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered && !DupRows>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
 	return false;
 }

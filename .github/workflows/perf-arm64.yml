@@ -31,14 +31,15 @@ jobs:
           bs v59 $PWD/../s59/src
           b z9 "-DVMX_EXP_ZP=9"
           b z5 "-DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32"
-          b z5d "-DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32 -DVMX_EXP_DUAL=1"
+          b z5c "-DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32 -DVMX_EXP_COLD=1"
+          b z1c "-DVMX_EXP_ZP=1 -DVMX_EXP_COLD=1"
           ls -d bld-*
       - name: Counters
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
           for args in "--content graphics --rc --iters 2000" "--content natural --q 93 --iters 200" "--content natural --q 97 --iters 200" "--content camera --q 85 --iters 200" "--content camera --q 93 --iters 200" "--content camera --rc --iters 200" "--content noise --q 93 --iters 100"; do
-          for v in v59 z9 z5 z5d v59 z9 z5 z5d; do
+          for v in v59 z9 z5 z5c z1c v59 z9 z5 z5c z1c; do
             echo "### counters $v $args"
             sudo perf stat -e cycles,instructions,branch-misses,branches bld-$v/vmx_nv12_bench $args 2>&1 | grep -E "cycles|instructions|branch" 
           done
