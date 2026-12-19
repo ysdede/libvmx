@@ -3,6 +3,7 @@
 #include "vmxcodec.h"
 #include <algorithm>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -59,7 +60,7 @@ static void MakeBgra(std::vector<BYTE>& p, int w, int h, const std::string& cont
 }
 
 int main(int argc, char** argv) {
-	int threads = 1, iters = 60, fixq = 85; bool rc = false; std::string content = "camera", fmt = "nv12"; int w = 1920, h = 1080;
+	int threads = 1, iters = 60, fixq = 85, gapUs = 0; bool rc = false; std::string content = "camera", fmt = "nv12"; int w = 1920, h = 1080;
 	for (int i = 1; i < argc; i++) {
 		std::string a = argv[i];
 		if (a == "--threads") threads = atoi(argv[++i]);
@@ -69,6 +70,7 @@ int main(int argc, char** argv) {
 		else if (a == "--content") content = argv[++i];
 		else if (a == "--fmt") fmt = argv[++i];
 		else if (a == "--4k") { w = 3840; h = 2160; }
+		else if (a == "--gap") gapUs = atoi(argv[++i]);
 	}
 	std::vector<BYTE> bgra;
 	if (content.rfind("file:", 0) == 0) {
@@ -96,22 +98,26 @@ int main(int argc, char** argv) {
 	VMX_INSTANCE* inst = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
 	VMX_SetThreads(inst, threads);
 	std::vector<BYTE> out((size_t)w * h * 4);
-	std::vector<double> t; int n = 0; uint64_t hash = 0;
+	std::vector<double> t, te, ts; int n = 0; uint64_t hash = 0;
 	for (int i = 0; i < iters + 5; i++) {
 		if (!rc) VMX_SetQuality(inst, fixq);
+		if (gapUs) std::this_thread::sleep_for(std::chrono::microseconds(gapUs));
 		double t0 = NowMs();
 		VMX_ERR e;
 		if (fmt == "nv12") e = VMX_EncodeNV12(inst, Y.data(), w, UV.data(), w, 0);
 		else if (fmt == "nv21") e = VMX_EncodeNV21(inst, Y.data(), w, UV.data(), w, 0);
 		else if (fmt == "uyvy") e = VMX_EncodeUYVY(inst, uyvy.data(), w * 2, 0);
 		else e = VMX_EncodeBGRA(inst, bgra.data(), w * 4, 0);
+		double t1 = NowMs();
 		n = VMX_SaveTo(inst, out.data(), (int)out.size());
 		double dt = NowMs() - t0;
+		if (i >= 5) { te.push_back(t1 - t0); ts.push_back(NowMs() - t1); }
 		if (e != VMX_ERR_OK || n <= 0) { printf("encode failed\n"); return 1; }
 		if (i >= 5) t.push_back(dt);
 		if (i == 4) hash = Fnv(out.data(), n);
 	}
-	std::sort(t.begin(), t.end());
+	std::sort(t.begin(), t.end()); std::sort(te.begin(), te.end()); std::sort(ts.begin(), ts.end());
+	printf("split enc %.3f save %.3f (medians)\n", te[te.size() / 2], ts[ts.size() / 2]);
 	printf("| %s | %s | %dx%d | T%d | %s | %.3f | %.3f | q%d | %d KB | %016llx |\n", fmt.c_str(), content.c_str(), w, h, threads, rc ? "rc" : "q85",
 		t[t.size() / 2], t[0], VMX_GetQuality(inst), n / 1024, (unsigned long long)hash);
 	VMX_Destroy(inst);
