@@ -218,6 +218,10 @@ struct VMX_FdctMatrixNeon
 	// Every quantized magnitude is at most 16383, so 2 * |q| + (q >= 0) cannot
 	// saturate and the encode loop can build the value codes from the magnitude.
 	bool magFits;
+	// Every AC coefficient of a block quantizes to zero when the column pass outputs satisfy
+	// max |r1..r7| <= zeroM and max(r0) - min(r0) <= zeroR (see VMX_AcIsZero). -1 disables it.
+	int zeroM;
+	int zeroR;
 };
 
 static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
@@ -267,6 +271,23 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 		if (b > 16383) fits = false;
 	}
 	prep.magFits = fits;
+
+	// T: the largest |y| that quantizes to zero at every AC position. With b = |y| + correction,
+	// q is ((b * recip) >> 16) shifted, so it is zero once b * recip < 2^(16 + right shift).
+	int T = shift ? 32767 : -1;
+	for (int i = 1; i < 64 && T >= 0; i++)
+	{
+		const uint32_t recip = prep.m[i + 64];
+		const int n = (int16_t)prep.m[i + 128];
+		const uint64_t lim = (uint64_t)1 << (16 + (n < 0 ? -n : 0));
+		const int64_t t = recip ? (int64_t)((lim + recip - 1) / recip) - (int64_t)prep.m[i] - 1 : 32767;
+		if (t < T) T = t < 0 ? -1 : (int)t;
+	}
+	// Row pass bounds, with s/d the saturated pair sums and differences it starts from:
+	// rows 1-7: |y| <= (4 * 22725 * 2 * M) >> 16, + 1 for the rounding (the largest per-row constant sum is n's);
+	// row 0: |s0 - s1 - s2 + s3| <= 4 R, so |y4| <= R + 1, and y1-y3 and y5-y7 stay below that.
+	prep.zeroM = T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1;
+	prep.zeroR = T > 0 ? T - 1 : -1;
 }
 
 // Quantize one vector of 8 coefficients. matrix rows are 64 entries apart:
@@ -417,9 +438,9 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	VMX_ZigzagBlock(y0, y1, y2, y3, y4, y5, y6, y7, out);
 }
 
-template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false>
-static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
-	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
+template <int ShiftCol>
+static VMX_FORCEINLINE void VMX_FdctCol(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
+	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, int16x8_t* r)
 {
 	// Column pass (vertical 1-D DCT, one column per lane).
 	int16x8_t x0m7 = vqsubq_s16(x0, x7);
@@ -477,12 +498,20 @@ static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t 
 	int16x8_t tmp5 = vqaddq_s16(vqdmulhq_n_s16(tm765, tan3h), tm765);
 	int16x8_t tmp6 = vqdmulhq_n_s16(tp765, tan1h);
 
-	int16x8_t r1 = vqaddq_s16(tmp4, tp765);
-	int16x8_t r3 = vqsubq_s16(tm765, tmp3);
-	int16x8_t r5 = vqaddq_s16(tm465, tmp5);
-	int16x8_t r7 = vqsubq_s16(tmp6, tp465);
+	r[0] = r0; r[2] = r2; r[4] = r4; r[6] = r6;
+	r[1] = vqaddq_s16(tmp4, tp765);
+	r[3] = vqsubq_s16(tm765, tmp3);
+	r[5] = vqaddq_s16(tm465, tmp5);
+	r[7] = vqsubq_s16(tmp6, tp465);
+}
 
-	VMX_FdctRowQuantZig<ShiftRow, RoundRow, ScaleIsShift, Zig, Mag, Centered>(r0, r1, r2, r3, r4, r5, r6, r7, matrix, out);
+template <int ShiftCol, int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false>
+static VMX_FORCEINLINE void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
+	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const uint16_t* matrix, int16x8_t* out)
+{
+	int16x8_t r[8];
+	VMX_FdctCol<ShiftCol>(x0, x1, x2, x3, x4, x5, x6, x7, r);
+	VMX_FdctRowQuantZig<ShiftRow, RoundRow, ScaleIsShift, Zig, Mag, Centered>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], matrix, out);
 }
 static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
 {
@@ -654,6 +683,51 @@ static VMX_FORCEINLINE void VMX_FdctDup(const BYTE* src, int stride, const uint1
 	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
+// True when the bounds of VMX_PrepareFdctMatrixNeon show that the row pass would quantize every
+// AC coefficient of the block to zero.
+static VMX_FORCEINLINE bool VMX_AcIsZero(const int16x8_t* r, const VMX_FdctMatrixNeon& prep)
+{
+	const int16x8_t m = vmaxq_s16(vmaxq_s16(vmaxq_s16(vqabsq_s16(r[1]), vqabsq_s16(r[2])), vmaxq_s16(vqabsq_s16(r[3]), vqabsq_s16(r[4]))),
+		vmaxq_s16(vmaxq_s16(vqabsq_s16(r[5]), vqabsq_s16(r[6])), vqabsq_s16(r[7])));
+	const int range = (int)vmaxvq_s16(r[0]) - (int)vminvq_s16(r[0]);
+	return ((int)vmaxvq_s16(m) <= prep.zeroM) & (range <= prep.zeroR);
+}
+
+// The quantized DC alone, as the row pass computes it: y0 = (n * (s0 + s1 + s2 + s3) + round) >> 16
+// with n = 16384 in row 0 and s the saturated pair sums of the column pass's first row.
+template <bool ScaleIsShift>
+static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
+{
+	int16x8_t rev = vrev64q_s16(r0);
+	rev = vextq_s16(rev, rev, 4);
+	const int32_t sum = vaddlv_s16(vget_low_s16(vqaddq_s16(r0, rev)));
+	const int16_t y0 = (int16_t)((sum * 16384 + RND_FRW_ROW) >> 16);
+	return vgetq_lane_s16(VMX_FdctQuant<ScaleIsShift>(vdupq_n_s16(y0), matrix), 0);
+}
+
+// Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
+// in dcq and out untouched, when every AC coefficient is zero.
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
+static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
+{
+	int16x8_t r[8];
+	if (DupRows) VMX_FdctColDup(src, stride, r);
+	else
+	{
+		const int16x8_t vadd = vdupq_n_s16(addVal);
+#define VMX_LOAD8(i) vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src + (i) * stride))), vadd)
+		VMX_FdctCol<SHIFT_FRW_COL>(VMX_LOAD8(0), VMX_LOAD8(1), VMX_LOAD8(2), VMX_LOAD8(3), VMX_LOAD8(4), VMX_LOAD8(5), VMX_LOAD8(6), VMX_LOAD8(7), r);
+#undef VMX_LOAD8
+	}
+	if (tryZero && VMX_AcIsZero(r, prep))
+	{
+		dcq = VMX_DcOnly<ScaleIsShift>(r[0], prep.m);
+		return true;
+	}
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered && !DupRows>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
+	return false;
+}
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #define VMX_PREFETCH(p) __prefetch(p)
 #else
@@ -813,6 +887,8 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
 	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
+	int zeroScore = 0;
+	unsigned zeroProbe = 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -835,9 +911,28 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				numZeros += 64;
 				continue;
 			}
-			if (DupRows) VMX_FdctDup<ScaleIsShift, false, Mag>(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-			else VMX_FdctQuantZig8<ScaleIsShift, false, Mag, Centered>(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
-
+			int16x8_t o[8];
+			short dcq;
+			// The zero test pays off where blocks without AC are common (smooth or lower quality
+			// images) and costs a little where they are rare. A score of recent outcomes decides
+			// when to run it, and a probe every 32 blocks notices when they come back.
+			const bool tryZero = zeroScore >= 0 || ++zeroProbe >= 32;
+			if (tryZero) zeroProbe = 0;
+			const bool zeroAc = VMX_FdctEncode8<DupRows, ScaleIsShift, Mag, Centered>(src - 8, stride, fdctMatrix, (short)addVal, o, dcq, tryZero);
+			if (tryZero)
+			{
+				const int score = zeroScore + (zeroAc ? 3 : -1);
+				zeroScore = score > 16 ? 16 : score < -16 ? -16 : score;
+			}
+			if (zeroAc)
+			{
+				dc = dcq;
+				mIndex = 0;
+			}
+			else
+			{
+			a0 = vreinterpretq_m128i_s16(o[0]); a1 = vreinterpretq_m128i_s16(o[1]); a2 = vreinterpretq_m128i_s16(o[2]); a3 = vreinterpretq_m128i_s16(o[3]);
+			a4 = vreinterpretq_m128i_s16(o[4]); a5 = vreinterpretq_m128i_s16(o[5]); a6 = vreinterpretq_m128i_s16(o[6]); a7 = vreinterpretq_m128i_s16(o[7]);
 			if (Mag)
 			{
 				const int v0 = (uint16_t)_mm_extract_epi16(a0, 0);
@@ -850,6 +945,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 				dc = _mm_extract_epi16(a0, 0);
 				mIndex = VMX_AcMaskNat(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
 					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
+			}
 			}
 			dc += dcround;
 			dc >>= dcshift;
@@ -923,11 +1019,39 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+// The encode matrix changes only with the quality, yet every slice of every plane asks for its
+// prepared form, and the zero thresholds alone take 63 divisions. Keep the last one per thread and
+// reuse it while the matrix is unchanged.
+static inline void VMX_PrepareFdctMatrixCached(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
+{
+	struct Cache
+	{
+		alignas(16) uint16_t key[192];
+		VMX_FdctMatrixNeon prep;
+		bool valid;
+	};
+	static thread_local Cache cache;
+	if (cache.valid)
+	{
+		uint16x8_t diff = vdupq_n_u16(0);
+		for (int i = 0; i < 192; i += 8) diff = vorrq_u16(diff, veorq_u16(vld1q_u16(cache.key + i), vld1q_u16(matrix + i)));
+		if (vmaxvq_u16(diff) == 0)
+		{
+			prep = cache.prep;
+			return;
+		}
+	}
+	VMX_PrepareFdctMatrixNeon(matrix, prep);
+	memcpy(cache.key, matrix, sizeof(cache.key));
+	cache.prep = prep;
+	cache.valid = true;
+}
+
 template <bool DupRows>
 static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	// Only the luma and alpha planes are centered (addVal -128) and DupRows is chroma only.
 	const bool centered = !DupRows && (pPlane->Index == 0 || pPlane->Index == 3);
 	if (!fdctMatrix.magFits)
@@ -1002,7 +1126,7 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	if (plane.Index == 0 || plane.Index == 3) addVal = -512;
 
 	VMX_FdctMatrixNeon fdctMatrix;
-	VMX_PrepareFdctMatrixNeon(instance->EncodeMatrix, fdctMatrix);
+	VMX_PrepareFdctMatrixCached(instance->EncodeMatrix, fdctMatrix);
 	const uint16_t* matrix = fdctMatrix.m;
 
 	uint64_t nz;
