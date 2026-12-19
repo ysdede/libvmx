@@ -314,10 +314,8 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 // The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
 #if defined(_MSC_VER) && !defined(__clang__)
 #define VMX_FORCEINLINE __forceinline
-#define VMX_NOINLINE __declspec(noinline)
 #else
 #define VMX_FORCEINLINE inline __attribute__((always_inline))
-#define VMX_NOINLINE __attribute__((noinline))
 #endif
 // Reorder a block from the row pass layout (index column * 8 + row) to zigzag order.
 static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
@@ -596,16 +594,19 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 #endif
 }
 
-// EncodeDC + EmitBits32 with no branch: a zero difference is written as 11.
-#define VMX_EncodeDCBranchless(data, dv) { \
+// EncodeDC + EmitBits32 with no branch: a zero difference is written as 11. The code is preceded
+// by run (at most 12) more "11" codes for earlier blocks with a zero difference; run is cleared.
+#define VMX_EncodeDCRun(data, dv, run) { \
 	const int dv_ = (dv); \
 	const uint32_t in_ = (uint32_t)(Get2MagSign(dv_) + 1); \
 	const int len_ = dv_ ? 63 - 2 * (int)__lzcnt(in_) : 2; \
 	const buffer_t code_ = dv_ ? (buffer_t)in_ : 3; \
-	data.BitsLeft -= len_; \
-	data.Temp |= code_ << (data.BitsLeft & 63); \
+	data.BitsLeft -= len_ + 2 * (int)(run); \
+	data.Temp |= (code_ | ((((buffer_t)1 << (2 * (run))) - 1) << len_)) << (data.BitsLeft & 63); \
+	run = 0; \
 	EmitBitsMax(data); \
 }
+
 // One (zero run, value) pair in a single write.
 #define EncodeRunValue(data, v) { \
 	zeroLut = GolombZeroCodeLut[nz]; \
@@ -766,19 +767,6 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 	return pos;
 }
 
-// Write count DC codes of "11" (a zero DC difference), up to 28 per store.
-static VMX_NOINLINE void VMX_WriteDcZeroRun(VMX_SLICE_DATA& data, uint32_t count)
-{
-	while (count)
-	{
-		const int k = count > 28 ? 28 : (int)count;
-		data.BitsLeft -= 2 * k;
-		data.Temp |= ((1ULL << (2 * k)) - 1) << (data.BitsLeft & 63);
-		EmitBitsMax(data);
-		count -= k;
-	}
-}
-
 #ifndef VMX_DC_RUN
 #define VMX_DC_RUN 1
 #endif
@@ -826,10 +814,9 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	GolombZeroCodeLookup zeroLut;
 	int flatKey = -1;
 	short flatDc = 0;
-	// Flat blocks that repeat the previous DC each code as the 2-bit "11"; they are counted
-	// here and written together.
+	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
+	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
 	uint32_t dcZeroRun = 0;
-#define VMX_FLUSH_DC_RUN() if (dcZeroRun) { VMX_WriteDcZeroRun(dataDC, dcZeroRun); dcZeroRun = 0; }
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -842,15 +829,14 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			if (key >= 0 && key == flatKey)
 			{
 #if VMX_DC_RUN
-				if (flatDc == dcPred)
+				if (flatDc == dcPred && dcZeroRun < 12)
 				{
 					dcZeroRun++;
 					numZeros += 64;
 					continue;
 				}
-				VMX_FLUSH_DC_RUN();
 #endif
-				VMX_EncodeDCBranchless(dataDC, (flatDc - dcPred));
+				VMX_EncodeDCRun(dataDC, (flatDc - dcPred), dcZeroRun);
 				dcPred = flatDc;
 				numZeros += 64;
 				continue;
@@ -874,10 +860,7 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			dc += dcround;
 			dc >>= dcshift;
 
-#if VMX_DC_RUN
-			VMX_FLUSH_DC_RUN();
-#endif
-			VMX_EncodeDCBranchless(dataDC, (dc - dcPred));
+			VMX_EncodeDCRun(dataDC, (dc - dcPred), dcZeroRun);
 			dcPred = dc;
 
 			if (mIndex == 0)
@@ -935,8 +918,12 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
-	VMX_FLUSH_DC_RUN();
-#undef VMX_FLUSH_DC_RUN
+	if (dcZeroRun)
+	{
+		dataDC.BitsLeft -= 2 * dcZeroRun;
+		dataDC.Temp |= ((1ULL << (2 * dcZeroRun)) - 1) << (dataDC.BitsLeft & 63);
+		EmitBitsMax(dataDC);
+	}
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
 	s->AC = dataAC;
