@@ -9,6 +9,10 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 static int g_tests = 0, g_fails = 0;
 static void expect(bool ok, const char* what) {
@@ -762,7 +766,38 @@ static void test_save_rejects_negative_slice_len() {
     VMX_Destroy(inst);
 }
 
+static int runnable_cpus() {
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (sched_getaffinity(0, sizeof(set), &set) == 0 && CPU_COUNT(&set) >= 1) return CPU_COUNT(&set);
+#endif
+    unsigned n = std::thread::hardware_concurrency();
+    return n > 0 ? (int)n : 1;
+}
+
+// The default thread count never exceeds the CPUs the process may run on, and on ARM it uses up to 8
+// of them from 720p.
+static void test_default_threads() {
+    const int runnable = runnable_cpus();
+    const int heights[] = {480, 720, 1080, 1440, 2160, 4320};
+    for (int h : heights) {
+        VMX_INSTANCE* inst = VMX_Create({1920, h}, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+        expect(inst != nullptr, "create for default threads");
+        if (!inst) continue;
+        const int t = VMX_GetThreads(inst);
+        std::string what = "default threads " + std::to_string(t) + " at " + std::to_string(h) + "p, " +
+            std::to_string(runnable) + " runnable cpus";
+        expect(t >= 1 && t <= runnable, (what + ": within 1..runnable").c_str());
+#if defined(_M_ARM64) || defined(__arm64) || defined(__aarch64__) || defined(__ANDROID__)
+        if (h >= 720 && h < 4320) expect(t == std::min(runnable, 8), (what + ": one per core up to 8").c_str());
+#endif
+        VMX_Destroy(inst);
+    }
+}
+
 int main() {
+    test_default_threads();
     test_create_and_param_checks();
     test_roundtrip_matrix();
     test_interlaced();
