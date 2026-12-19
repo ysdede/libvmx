@@ -28,7 +28,7 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           git worktree add -q ../szs f06779f
           bs zs $PWD/../szs/src
-          for x in sab pp; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
+          for x in cc c64 sab pp; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
           ls -d bld-*
       - name: Photos
         run: |
@@ -50,9 +50,9 @@ jobs:
       - name: Measure
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
-          for r in 1 2 3; do
+          for r in 1 2; do
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in sab pp; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in zs cc c64 sab pp; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
