@@ -34,8 +34,8 @@ jobs:
           ls -d bld-*
       - name: Measure
         run: |
-          V="v59 zs zp"
-          for args in "--content camera --rc" "--content natural --rc" "--content noise --rc" "--content clean --rc" "--content camera --q 97" "--content camera --q 92" "--content camera --q 85" "--content natural --q 97" "--content natural --q 85" "--content noise --q 97" "--content clean --q 97" "--content graphics --rc --iters 600"; do
+          V="v59 zp"
+          for args in "--content camera --q 96" "--content camera --q 95" "--content camera --q 94" "--content camera --q 93" "--content natural --q 95" "--content natural --q 93" "--content clean --q 96" "--content clean --q 95" "--content clean --q 93" "--content noise --q 93" "--content graphics --rc --iters 600"; do
             echo "### $args"
             for pass in 1 2 3; do
               for v in $V; do echo -n "| $v "; bld-$v/vmx_nv12_bench --iters 60 $args; done
