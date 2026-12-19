@@ -710,6 +710,15 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered>
 static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, short addVal, int16x8_t* out, short& dcq, bool tryZero)
 {
+#if VMX_EXP_DUAL
+	if (!tryZero)
+	{
+		__m128i* o = (__m128i*)out;
+		if (DupRows) VMX_FdctDup<ScaleIsShift, false, Mag>(src, stride, prep.m, o, o + 1, o + 2, o + 3, o + 4, o + 5, o + 6, o + 7);
+		else VMX_FdctQuantZig8<ScaleIsShift, false, Mag, Centered>(src, stride, prep.m, addVal, o, o + 1, o + 2, o + 3, o + 4, o + 5, o + 6, o + 7);
+		return false;
+	}
+#endif
 	int16x8_t r[8];
 	if (DupRows) VMX_FdctColDup(src, stride, r);
 	else
@@ -845,6 +854,9 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 #ifndef VMX_EXP_PROBE
 #define VMX_EXP_PROBE 16
 #endif
+#ifndef VMX_EXP_DUAL
+#define VMX_EXP_DUAL 0
+#endif
 #ifndef VMX_EXP_ZP
 #define VMX_EXP_ZP 1
 #endif
@@ -921,7 +933,8 @@ static void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			int16x8_t o[8];
 			short dcq;
 			bool attempt;
-			if (VMX_EXP_ZP == 0) attempt = true;
+			if (VMX_EXP_ZP == 9) attempt = false;
+			else if (VMX_EXP_ZP == 0) attempt = true;
 			else if (VMX_EXP_ZP == 1) attempt = tryZero;
 			else
 			{

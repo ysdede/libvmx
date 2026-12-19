@@ -29,26 +29,17 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           bs v58 $PWD/../s58/src
           bs v59 $PWD/../s59/src
-          b z1 "-DVMX_EXP_ZP=1"
-          b z4 "-DVMX_EXP_ZP=4"
+          b z9 "-DVMX_EXP_ZP=9"
           b z5 "-DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32"
+          b z5d "-DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32 -DVMX_EXP_DUAL=1"
           ls -d bld-*
       - name: Counters
         continue-on-error: true
         run: |
           sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for args in "--content graphics --rc --iters 2000" "--content natural --q 93 --iters 200" "--content natural --q 97 --iters 200" "--content camera --q 85 --iters 200"; do
-          for v in v59 z5; do
+          for args in "--content graphics --rc --iters 2000" "--content natural --q 93 --iters 200" "--content natural --q 97 --iters 200" "--content camera --q 85 --iters 200" "--content camera --q 93 --iters 200" "--content camera --rc --iters 200" "--content noise --q 93 --iters 100"; do
+          for v in v59 z9 z5 z5d v59 z9 z5 z5d; do
             echo "### counters $v $args"
             sudo perf stat -e cycles,instructions,branch-misses,branches bld-$v/vmx_nv12_bench $args 2>&1 | grep -E "cycles|instructions|branch" 
           done
           done
-      - name: Profile split
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          cmake -S tools/perf_matrix -B bld-prof -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g -fno-omit-frame-pointer -DVMX_EXP_ZP=5 -DVMX_EXP_PROBE=32" > /dev/null && cmake --build bld-prof --parallel --target vmx_nv12_bench > /dev/null
-          sudo perf record -q -F 8000 -o p.data bld-prof/vmx_nv12_bench --iters 2000 --content graphics --rc > /dev/null
-          sudo perf report -i p.data --stdio --no-children --sort symbol --percent-limit 0.3 2> /dev/null | grep -v "^#" | grep -v "^$" | head -20
-          echo "### source-line split"
-          sudo perf report -i p.data --stdio --no-children --sort srcline --percent-limit 0.4 2> /dev/null | grep -v "^#" | grep -v "^$" | head -80
