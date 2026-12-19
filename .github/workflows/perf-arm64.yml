@@ -59,6 +59,7 @@ jobs:
           for f in photos/*.bgra cam gfx nat cam85; do
           case $f in cam) a="--content camera --rc";; gfx) a="--content graphics --rc";; nat) a="--content natural --rc";; cam85) a="--content camera --q 85";; *) a="--content file:$f --rc";; esac
           echo "### zs1 $f"; bld-zs/vmx_nv12_bench $a --threads 1 --iters 41 | grep "^|" | tail -1
+          echo "### v591 $f"; bld-v59/vmx_nv12_bench $a --threads 1 --iters 41 | grep "^|" | tail -1
           for v in zs v59 a3 a4; do
             echo "### $v $f"; bld-$v/vmx_nv12_bench $a --threads 4 --iters 61 | grep "^|" | tail -1
           done; done; done
