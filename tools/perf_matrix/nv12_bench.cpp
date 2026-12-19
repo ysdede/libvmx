@@ -70,7 +70,14 @@ int main(int argc, char** argv) {
 		else if (a == "--fmt") fmt = argv[++i];
 		else if (a == "--4k") { w = 3840; h = 2160; }
 	}
-	std::vector<BYTE> bgra; MakeBgra(bgra, w, h, content);
+	std::vector<BYTE> bgra;
+	if (content.rfind("file:", 0) == 0) {
+		bgra.resize((size_t)w * h * 4);
+		FILE* f = fopen(content.c_str() + 5, "rb");
+		if (!f || fread(bgra.data(), 1, bgra.size(), f) != bgra.size()) { printf("cannot read %s\n", content.c_str() + 5); return 1; }
+		fclose(f);
+	}
+	else MakeBgra(bgra, w, h, content);
 	// BT.709 limited-range conversion to NV12 / UYVY
 	std::vector<BYTE> Y((size_t)w * h), UV((size_t)w * h / 2), uyvy((size_t)w * h * 2);
 	auto toYuv = [&](int x, int y, int& yy, int& u, int& v) {

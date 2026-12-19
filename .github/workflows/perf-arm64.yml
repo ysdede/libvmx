@@ -30,22 +30,27 @@ jobs:
           bs v59 $PWD/../s59/src
           bs zs $PWD/../szs/src
           ls -d bld-*
+      - name: Photos
+        run: |
+          pip install -q pillow numpy 2>&1 | tail -1
+          mkdir -p photos
+          for id in 1015 1016 1018 1025 1036 1043 1050 1069 1074 1084; do curl -sfL -o photos/p$id.jpg "https://picsum.photos/id/$id/1920/1080" || echo "fail $id"; done
+          python3 - <<'PY'
+          import glob, numpy as np
+          from PIL import Image
+          for f in sorted(glob.glob('photos/*.jpg')):
+              im = np.asarray(Image.open(f).convert('RGB').resize((1920, 1080)), dtype=np.float32)
+              for sig in (0, 3):
+                  a = im + (np.random.default_rng(1).normal(0, sig, im.shape) if sig else 0)
+                  a = np.clip(a + 0.5, 0, 255).astype(np.uint8)
+                  bgra = np.dstack([a[..., 2], a[..., 1], a[..., 0], np.full(a.shape[:2], 255, np.uint8)])
+                  bgra.tofile(f[:-4] + ('_n%d' % sig) + '.bgra')
+          PY
+          ls photos | head -30
       - name: Measure
         run: |
           for r in 1 2; do
-          for args in "--content camera --rc" "--content natural --rc" "--content clean --rc" "--content noise --rc" "--content graphics --rc" "--content camera --q 85" "--content camera --q 93" "--content natural --q 85" "--content natural --q 93" "--content clean --q 93" "--content noise --q 93"; do
+          for f in photos/*.bgra; do
           for v in v59 zs; do
-            echo "### $v $args"; bld-$v/vmx_nv12_bench $args --threads 1 --iters 31 | grep "^|" | tail -1
-          done; done
-          for v in v59 zs; do echo "### $v T4"; bld-$v/vmx_nv12_bench --content camera --rc --threads 4 --iters 31 | grep "^|" | tail -1; done
-          done
-      - name: Counters
-        continue-on-error: true
-        run: |
-          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
-          for args in "--content graphics --rc --iters 2000" "--content natural --q 93 --iters 200" "--content natural --q 97 --iters 200" "--content camera --q 85 --iters 200" "--content camera --q 93 --iters 200" "--content camera --rc --iters 200" "--content noise --q 93 --iters 100"; do
-          for v in v59 zs v59 zs; do
-            echo "### counters $v $args"
-            sudo perf stat -e cycles,instructions,branch-misses,branches bld-$v/vmx_nv12_bench $args 2>&1 | grep -E "cycles|instructions|branch" 
-          done
-          done
+            echo "### $v $f"; bld-$v/vmx_nv12_bench --content file:$f --rc --threads 1 --iters 41 | grep "^|" | tail -1
+          done; done; done
