@@ -954,8 +954,6 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				numZeros += 64;
 				continue;
 			}
-			{ const int pc = (int)vaddv_u8(vcnt_u8(vcreate_u8(mIndex))); const int k = (63 - (int)__builtin_clzll(mIndex)) >> 3;
-			  g_kz[Chroma][k][0].fetch_add(1, std::memory_order_relaxed); if (pc > VMX_ZZ_DENSE) g_kz[Chroma][k][1].fetch_add(1, std::memory_order_relaxed); g_kz[Chroma][k][2].fetch_add(pc, std::memory_order_relaxed); }
 			int16x8_t o[8];
 			short dcq;
 			// The zero test pays off where blocks without AC are common (smooth or lower quality
@@ -1008,6 +1006,8 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				numZeros += 64;
 				continue;
 			}
+			{ const int pc = (int)vaddv_u8(vcnt_u8(vcreate_u8(mIndex))); const int k = (63 - (int)__builtin_clzll(mIndex)) >> 3;
+			  g_kz[Chroma][k][0].fetch_add(1, std::memory_order_relaxed); if (pc > VMX_ZZ_DENSE) g_kz[Chroma][k][1].fetch_add(1, std::memory_order_relaxed); g_kz[Chroma][k][2].fetch_add(pc, std::memory_order_relaxed); }
 
 			if (!Mag)
 			{
