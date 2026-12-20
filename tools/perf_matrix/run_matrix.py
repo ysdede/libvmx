@@ -79,7 +79,7 @@ def gpu_state():
 
 
 def host_info():
-    info = {"Date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "Host": platform.node(),
+    info = {"Date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "OS": platform.platform(), "CPU": platform.processor() or platform.machine()}
     try:
         info["GPU"] = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
@@ -315,7 +315,7 @@ def main():
                 git("worktree", "prune", check=False)
                 shutil.rmtree(work, ignore_errors=True)
         with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as fh:
-            json.dump({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "built_on": platform.node(),
+            json.dump({"built": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
                        "variants": variants}, fh, indent=1)
         shutil.copy2(os.path.abspath(__file__), os.path.join(d, "run_matrix.py"))
         print(f"binaries: {d}")
