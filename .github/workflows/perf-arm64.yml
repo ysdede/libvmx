@@ -53,12 +53,12 @@ jobs:
           sudo apt-get install -y -q valgrind > /dev/null 2>&1; valgrind --version
           rm -rf ../sprof && cp -r ../szs ../sprof && cp exp/in_arm.cpp ../sprof/src/vmxcodec_arm.cpp
           cmake -S tools/perf_matrix -B bld-prof -DVMX_SRC=$PWD/../sprof/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g" > /dev/null && cmake --build bld-prof --parallel --target vmx_nv12_bench > /dev/null 2>&1
-          for f in photos/p1043_n0.bgra photos/p1084_n3.bgra; do
+          for f in photos/p1043_n0.bgra; do
           for fm in nv12 uyvy; do
           echo "##### PROFILE $f $fm"
           valgrind --tool=callgrind --callgrind-out-file=cg.out bld-prof/vmx_nv12_bench --content file:$f --rc --fmt $fm --threads 1 --iters 3 2>&1 | tail -2
-          callgrind_annotate --inclusive=no --threshold=99.5 cg.out | head -60
-          callgrind_annotate --auto=no --show-percs=yes cg.out $PWD/../sprof/src/vmxcodec_arm.cpp 2>/dev/null | grep -E "^ *[0-9,]+ \( *[0-9.]+%\)" | sort -t'(' -k2 -rn | head -120
+          callgrind_annotate --inclusive=no --threshold=99 cg.out | grep -E "^ *[0-9,]+ \(" | head -12
+          callgrind_annotate --auto=yes --context=0 --show-percs=yes cg.out | awk '/Auto-annotated source:/{print} /^-- line/{print} /^ *[0-9,]+ \( *[0-9]+\.[0-9]+%\)/{ if (match($0, /\( *[0-9.]+%\)/)) { p=substr($0,RSTART+1,RLENGTH-3)+0; if (p>=0.15) print } }'
           done; done
       - name: Measure
         if: inputs.base != 'prof'
