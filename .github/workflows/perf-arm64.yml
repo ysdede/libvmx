@@ -29,6 +29,7 @@ jobs:
           git fetch -q origin +refs/heads/master:refs/remotes/origin/master +refs/heads/perf/enc8-half-rows:refs/remotes/origin/hr +refs/heads/perf/enc8-row-consts:refs/remotes/origin/rcb && git worktree add -q ../szs origin/master && git worktree add -q ../shr origin/hr && git worktree add -q ../sdc origin/rcb
           bs zs $PWD/../szs/src
           rm -rf ../sin && cp -r ../szs ../sin && bs in $PWD/../sin/src; bs hr $PWD/../shr/src; bs dc $PWD/../sdc/src
+          bx() { rm -rf ../sx$1 && cp -r ../sdc ../sx$1 && cp exp/$1_arm.cpp ../sx$1/src/vmxcodec_arm.cpp && bs x$1 $PWD/../sx$1/src; }; bx ix; bx tz; bx tzp
           ls -d bld-*
       - name: Photos
         run: |
@@ -81,5 +82,5 @@ jobs:
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in in dc; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in dc xix xtz xtzp; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
