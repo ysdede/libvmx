@@ -58,6 +58,18 @@ jobs:
           valgrind --tool=callgrind --branch-sim=yes --dump-instr=no --callgrind-out-file=cg.out bld-p$v/vmx_nv12_bench --content file:$f --rc --fmt $fm --threads 1 --iters 3 2>&1 | grep -E "refs|Mispredicts" | tail -2
           callgrind_annotate --inclusive=no --threshold=99 cg.out 2>/dev/null | grep -E "EncodePlane8Blocks|EncodeDcBatch" | cut -c1-150 || true
           done; done; done
+      - name: Top
+        if: inputs.base == 'top'
+        run: |
+          sudo apt-get install -y -q valgrind > /dev/null 2>&1
+          cmake -S tools/perf_matrix -B bld-tdc -DVMX_SRC=$PWD/../sdc/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g" > /dev/null && cmake --build bld-tdc --parallel --target vmx_nv12_bench > /dev/null 2>&1
+          for f in photos/p1050_n0.bgra photos/p1074_n0.bgra; do for fm in nv12 uyvy; do
+          echo "##### TOP $f $fm"
+          valgrind --tool=callgrind --dump-instr=no --callgrind-out-file=cg.out bld-tdc/vmx_nv12_bench --content file:$f --rc --fmt $fm --threads 1 --iters 3 2>&1 | grep -E "refs" | tail -1
+          callgrind_annotate --inclusive=no --threshold=99 cg.out 2>/dev/null | grep -E "^ *[0-9,]+ \(" | head -25 | cut -c1-200 || true
+          echo "##### LINES $f $fm"
+          callgrind_annotate --inclusive=no --auto=yes --threshold=100 cg.out 2>/dev/null | grep -E "^ *[0-9,]+ \( *[0-9]+\.[0-9]+%\)" | awk '{gsub(/,/,"",$1); if ($1+0 > 1500000) print}' | cut -c1-200 | head -150 || true
+          done; done
       - name: Stats
         if: inputs.base == 'stats'
         run: |
@@ -75,7 +87,7 @@ jobs:
           for v in in xna xnd; do m $v ${v}_${fm}1 "--content file:$f --fmt $fm" 1; done
           done; done; done
       - name: Measure
-        if: inputs.base != 'prof' && inputs.base != 'stats' && inputs.base != 'stage'
+        if: inputs.base != 'prof' && inputs.base != 'stats' && inputs.base != 'stage' && inputs.base != 'top'
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           for r in 1 2; do
