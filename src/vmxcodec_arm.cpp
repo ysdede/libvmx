@@ -122,7 +122,62 @@ alignas(16) static const uint8_t kZigZag[16][16] = {
 	{ 28, 29, 14, 15, 30, 31, 44, 45, 58, 59, 60, 61, 46, 47, 62, 63 },
 };
 
-static inline int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
+// The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VMX_FORCEINLINE __forceinline
+#define VMX_ARM_NOINLINE __declspec(noinline)
+#else
+#define VMX_FORCEINLINE inline __attribute__((always_inline))
+#define VMX_ARM_NOINLINE __attribute__((noinline))
+#endif
+
+// Phones pair big out-of-order cores with small in-order ones (Cortex-A55 and its Kryo "Silver"
+// relatives). The block encoder is built twice, once scheduled for the A55, and each slice runs the
+// build for the kind of core it is on. The CPU kinds come from /proc/cpuinfo once; the current CPU
+// from sched_getcpu, a system call that costs far less than one slice.
+#if defined(__clang__) && defined(__linux__) && !defined(VMX_NO_LITTLE_CORE_DISPATCH)
+#define VMX_LITTLE_CORE_DISPATCH 1
+#include <sched.h>
+#include <cstdio>
+#include <cstdlib>
+
+static uint64_t VMX_ReadA55Cores()
+{
+	FILE* f = fopen("/proc/cpuinfo", "r");
+	if (!f) return 0;
+	uint64_t mask = 0;
+	long cpu = -1, implementer = -1;
+	char line[256];
+	while (fgets(line, sizeof(line), f))
+	{
+		const char* colon = strchr(line, ':');
+		if (!colon) continue;
+		const long value = strtol(colon + 1, nullptr, 0);
+		if (!strncmp(line, "processor", 9)) { cpu = value; implementer = -1; }
+		else if (!strncmp(line, "CPU implementer", 15)) implementer = value;
+		else if (!strncmp(line, "CPU part", 8) && cpu >= 0 && cpu < 64)
+		{
+			// Arm Cortex-A55, and the Qualcomm Kryo 385/4xx/5xx Silver cores built on it.
+			const bool a55 = (implementer == 0x41 && value == 0xd05) || (implementer == 0x51 && (value == 0x803 || value == 0x805));
+			if (a55) mask |= 1ull << cpu;
+		}
+	}
+	fclose(f);
+	return mask;
+}
+
+static inline bool VMX_OnA55Core()
+{
+	static const uint64_t a55 = VMX_ReadA55Cores();
+	if (!a55) return false;
+	const int cpu = sched_getcpu();
+	return cpu >= 0 && cpu < 64 && ((a55 >> cpu) & 1);
+}
+#else
+#define VMX_LITTLE_CORE_DISPATCH 0
+#endif
+
+static VMX_FORCEINLINE int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
 {
 	uint16x8_t ua = vreinterpretq_u16_s16(a);
 	uint32x4_t lo = vmull_u16(vget_low_u16(ua), vget_low_u16(b));
@@ -130,7 +185,7 @@ static inline int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
 	return vreinterpretq_s16_u16(vuzp2q_u16(vreinterpretq_u16_u32(lo), vreinterpretq_u16_u32(hi)));
 }
 
-static inline void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2, int16x8_t& r3,
+static VMX_FORCEINLINE void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2, int16x8_t& r3,
 	int16x8_t& r4, int16x8_t& r5, int16x8_t& r6, int16x8_t& r7)
 {
 	int16x8_t a0 = vtrn1q_s16(r0, r1), a1 = vtrn2q_s16(r0, r1);
@@ -283,7 +338,7 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 
 // A zero vector the compiler cannot see through, so that vabaq_s16(c, x, zero) stays one SABA
 // instead of being folded back into ABS + ADD.
-static inline int16x8_t VMX_OpaqueZero()
+static VMX_FORCEINLINE int16x8_t VMX_OpaqueZero()
 {
 	int16x8_t z = vdupq_n_s16(0);
 #if defined(__GNUC__) || defined(__clang__)
@@ -295,7 +350,7 @@ static inline int16x8_t VMX_OpaqueZero()
 // Quantize one vector of 8 coefficients. matrix rows are 64 entries apart:
 // correction, reciprocal, then scale (or the shift count that replaces it).
 template <bool ScaleIsShift>
-static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
+static VMX_FORCEINLINE int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 {
 	// |x| + correction in one SABA: the absolute difference with 0 wraps -32768 to 0x8000 like ABS.
 	int16x8_t b = vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero());
@@ -308,7 +363,7 @@ static inline int16x8_t VMX_FdctQuant(int16x8_t x, const uint16_t* matrix)
 // 2 * |q| + (q >= 0) for the quantized q of VMX_FdctQuant, valid while |q| <= 16383
 // (VMX_FdctMatrixNeon::magFits). For q = 0 it is 0 or 1, which the caller ignores.
 template <bool ScaleIsShift>
-static inline int16x8_t VMX_FdctQuantMag(int16x8_t x, const uint16_t* matrix)
+static VMX_FORCEINLINE int16x8_t VMX_FdctQuantMag(int16x8_t x, const uint16_t* matrix)
 {
 	uint16x8_t b = vreinterpretq_u16_s16(vabaq_s16(vld1q_s16((const int16_t*)matrix), x, VMX_OpaqueZero()));
 	b = vreinterpretq_u16_s16(VMX_MulHiU16(vreinterpretq_s16_u16(b), vld1q_u16(matrix + 64)));
@@ -321,7 +376,7 @@ static inline int16x8_t VMX_FdctQuantMag(int16x8_t x, const uint16_t* matrix)
 // (c0*v0 +/- c1*v1 +/- c2*v2 +/- c3*v3 + round) >> 16, with Neg1-3 picking
 // the minus signs.
 template <bool Neg1, bool Neg2, bool Neg3>
-static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1, int16x8_t c1,
+static VMX_FORCEINLINE int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1, int16x8_t c1,
 	int16x8_t v2, int16x8_t c2, int16x8_t v3, int16x8_t c3, int32x4_t round)
 {
 	int32x4_t lo = vmull_s16(vget_low_s16(v0), vget_low_s16(c0));
@@ -335,16 +390,8 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 	return vaddhn_high_s32(vaddhn_s32(lo, round), hi, round);
 }
 
-// The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
-#if defined(_MSC_VER) && !defined(__clang__)
-#define VMX_FORCEINLINE __forceinline
-#define VMX_ARM_NOINLINE __declspec(noinline)
-#else
-#define VMX_FORCEINLINE inline __attribute__((always_inline))
-#define VMX_ARM_NOINLINE __attribute__((noinline))
-#endif
 // Reorder a block from the row pass layout (index column * 8 + row) to zigzag order.
-static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
+static VMX_FORCEINLINE void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
 	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7, int16x8_t* out)
 {
 	int8x16x4_t lo = { { vreinterpretq_s8_s16(y0), vreinterpretq_s8_s16(y1), vreinterpretq_s8_s16(y2), vreinterpretq_s8_s16(y3) } };
@@ -357,7 +404,7 @@ static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int
 
 // Two-term row output: (c0*v0 +/- c1*v1 + round) >> 16.
 template <bool Neg1>
-static inline int16x8_t VMX_FdctRowOut2(int16x8_t v0, int16x8_t c0, int16x8_t v1, int16x8_t c1, int32x4_t round)
+static VMX_FORCEINLINE int16x8_t VMX_FdctRowOut2(int16x8_t v0, int16x8_t c0, int16x8_t v1, int16x8_t c1, int32x4_t round)
 {
 	int32x4_t lo = vmull_s16(vget_low_s16(v0), vget_low_s16(c0));
 	int32x4_t hi = vmull_high_s16(v0, c0);
@@ -635,7 +682,7 @@ void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* 
 }
 
 // Nonzero-coefficient bitmap of one zigzagged block, DC bit cleared.
-static inline uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int16x8_t a3,
+static VMX_FORCEINLINE uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int16x8_t a3,
 	int16x8_t a4, int16x8_t a5, int16x8_t a6, int16x8_t a7)
 {
 	const uint8x16_t w = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
@@ -655,7 +702,7 @@ alignas(16) static const uint8_t kZzStore[64] = { 0, 8, 1, 2, 9, 16, 24, 17, 10,
 #define VMX_ZZ(p) TempBlock[kZzStore[(p) - TempBlock]]
 
 // Nonzero bitmap in zigzag order of an unzigzagged block, DC bit cleared.
-static inline uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
+static VMX_FORCEINLINE uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
 	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7)
 {
 	const uint8x16_t w = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
@@ -672,7 +719,7 @@ static inline uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, i
 }
 
 // Same from the 2 * |q| + (q >= 0) values of VMX_FdctQuantMag: nonzero where the value is above 1.
-static inline uint64_t VMX_AcMaskMag(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
+static VMX_FORCEINLINE uint64_t VMX_AcMaskMag(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
 	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7)
 {
 	const int16x8_t hiBits = vdupq_n_s16(-2);
@@ -680,7 +727,7 @@ static inline uint64_t VMX_AcMaskMag(int16x8_t y0, int16x8_t y1, int16x8_t y2, i
 		vandq_s16(y4, hiBits), vandq_s16(y5, hiBits), vandq_s16(y6, hiBits), vandq_s16(y7, hiBits));
 }
 
-static inline uint64_t VMX_BitReverse64(uint64_t v)
+static VMX_FORCEINLINE uint64_t VMX_BitReverse64(uint64_t v)
 {
 #if defined(__clang__)
 	return __builtin_bitreverse64(v);
@@ -717,7 +764,7 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 
 // Column pass for 4:2:0 chroma whose rows are each repeated twice: [a,a,b,b,c,c,d,d].
 // Same results as the generic 8-bit column pass, which cannot saturate for inputs 0..255.
-static inline void VMX_FdctColDup(const BYTE* src, int stride, int16x8_t r[8])
+static VMX_FORCEINLINE void VMX_FdctColDup(const BYTE* src, int stride, int16x8_t r[8])
 {
 	uint8x8_t a = vld1_u8(src), b = vld1_u8(src + stride), c = vld1_u8(src + 2 * stride), d = vld1_u8(src + 3 * stride);
 	const int16x8_t one = vdupq_n_s16(1);
@@ -996,10 +1043,8 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 
 // Mag: the transform hands back value codes (VMX_FdctQuantMag) in place of coefficients.
 // Centered: luma, where the row pass can use its 16-bit even sums. Chroma: see VMX_FdctEncode8.
-// Kept out of line: with all eight variants inlined into VMX_EncodePlane8 the luma loop came out
-// about 1% slower on Neoverse-N2.
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
-static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+static VMX_FORCEINLINE void VMX_EncodePlane8BlocksBody(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
 {
 	VMX_PLANE plane = *pPlane;
 
@@ -1179,6 +1224,35 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
 	s->AC = dataAC;
+}
+
+// Kept out of line: with all eight variants inlined into VMX_EncodePlane8 the luma loop came out
+// about 1% slower on Neoverse-N2.
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+static VMX_ARM_NOINLINE void VMX_EncodePlane8BlocksGeneric(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+{
+	VMX_EncodePlane8BlocksBody<DupRows, ScaleIsShift, Mag, Centered, Chroma>(instance, pPlane, s, fdctMatrix);
+}
+
+#if VMX_LITTLE_CORE_DISPATCH
+// The same code scheduled for the Cortex-A55. That core issues in order, two instructions a cycle,
+// so a multiply or load whose result is used too soon stalls everything behind it, and the order
+// the compiler picks for its default target (closer to the Cortex-A510) leaves many such stalls.
+// Only the order of instructions differs, so the output is the same.
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+static VMX_ARM_NOINLINE __attribute__((target("tune=cortex-a55"))) void VMX_EncodePlane8BlocksA55(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+{
+	VMX_EncodePlane8BlocksBody<DupRows, ScaleIsShift, Mag, Centered, Chroma>(instance, pPlane, s, fdctMatrix);
+}
+#endif
+
+template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
+static inline void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s, const VMX_FdctMatrixNeon& fdctMatrix)
+{
+#if VMX_LITTLE_CORE_DISPATCH
+	if (VMX_OnA55Core()) { VMX_EncodePlane8BlocksA55<DupRows, ScaleIsShift, Mag, Centered, Chroma>(instance, pPlane, s, fdctMatrix); return; }
+#endif
+	VMX_EncodePlane8BlocksGeneric<DupRows, ScaleIsShift, Mag, Centered, Chroma>(instance, pPlane, s, fdctMatrix);
 }
 
 // The encode matrix changes only with the quality, yet every slice of every plane asks for its
