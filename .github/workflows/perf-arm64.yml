@@ -28,7 +28,7 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           git worktree add -q ../szs f06779f
           bs zs $PWD/../szs/src
-          for x in in ha hc hl; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
+          for x in in ha hb hd he hf; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
           ls -d bld-*
       - name: Photos
         run: |
