@@ -99,7 +99,7 @@ jobs:
           bs em $PWD/../emaster; bs es $PWD/../esplit
           m() { out=$(VMX_SLOW=$5 bld-$1/vmx_nv12_bench $3 --threads $4 --iters 101); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           for r in 1 2 3; do
-          for sl in 0 1 2; do
+          for sl in 3 1; do
           for f in photos/*_n0.bgra; do
           for v in em es; do m $v ${v}_nv12_s${sl} "--content file:$f --rc --fmt nv12" 4 $sl; done
           done
