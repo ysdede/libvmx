@@ -51,14 +51,13 @@ jobs:
         if: inputs.base == 'prof'
         run: |
           sudo apt-get install -y -q valgrind > /dev/null 2>&1; valgrind --version
-          for v in in hz hf; do
-          rm -rf ../sp$v && cp -r ../szs ../sp$v && cp exp/${v}_arm.cpp ../sp$v/src/vmxcodec_arm.cpp
-          cmake -S tools/perf_matrix -B bld-p$v -DVMX_SRC=$PWD/../sp$v/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g" > /dev/null && cmake --build bld-p$v --parallel --target vmx_nv12_bench > /dev/null 2>&1
-          for f in photos/p1050_n3.bgra photos/p1050_n0.bgra photos/p1074_n3.bgra photos/p1018_n0.bgra; do for fm in nv12 uyvy; do
-          echo "##### PROFILE $v $f $fm"
-          valgrind --tool=callgrind --branch-sim=yes --callgrind-out-file=cg.out bld-p$v/vmx_nv12_bench --content file:$f --rc --fmt $fm --threads 1 --iters 3 2>&1 | grep -E "refs|Mispredicts" | tail -2
-          callgrind_annotate --inclusive=no --threshold=99 cg.out 2>/dev/null | grep -E "EncodePlane8Blocks" | head -4 | cut -c1-120 || true
-          done; done; done
+          cmake -S tools/perf_matrix -B bld-phr -DVMX_SRC=$PWD/../shr/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-g" > /dev/null && cmake --build bld-phr --parallel --target vmx_nv12_bench > /dev/null 2>&1
+          for f in photos/p1050_n0.bgra photos/p1050_n3.bgra photos/p1018_n0.bgra; do for fm in nv12 uyvy; do
+          echo "##### PROFILE hr $f $fm"
+          valgrind --tool=callgrind --branch-sim=yes --dump-instr=no --callgrind-out-file=cg.out bld-phr/vmx_nv12_bench --content file:$f --rc --fmt $fm --threads 1 --iters 3 2>&1 | grep -E "refs|Mispredicts" | tail -2
+          callgrind_annotate --inclusive=no --threshold=98 cg.out 2>/dev/null | sed -n '1,40p' | grep -vE "^-|^$" | cut -c1-150 || true
+          if [ "$f" = photos/p1050_n0.bgra ]; then callgrind_annotate --inclusive=no --auto=yes --threshold=100 --context=0 cg.out 2>/dev/null | grep -E "vmxcodec_arm.cpp|^ *[0-9,]+ +\(" | awk '{gsub(",","",$1); if ($1+0 > 3000000) print}' | sort -t' ' -k1 -nr | head -60 | cut -c1-200 || true; fi
+          done; done
       - name: Stats
         if: inputs.base == 'stats'
         run: |
