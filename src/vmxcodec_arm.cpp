@@ -641,17 +641,63 @@ static inline uint64_t VMX_BitReverse64(uint64_t v)
 #endif
 }
 
-// EncodeDC + EmitBits32 with no branch: a zero difference is written as 11. The code is preceded
-// by run (at most 12) more "11" codes for earlier blocks with a zero difference; run is cleared.
-#define VMX_EncodeDCRun(data, dv, run) { \
-	const int dv_ = (dv); \
-	const uint32_t in_ = (uint32_t)(Get2MagSign(dv_) + 1); \
-	const int len_ = dv_ ? 63 - 2 * (int)__lzcnt(in_) : 2; \
-	const buffer_t code_ = dv_ ? (buffer_t)in_ : 3; \
-	data.BitsLeft -= len_ + 2 * (int)(run); \
-	data.Temp |= (code_ | ((((buffer_t)1 << (2 * (run))) - 1) << len_)) << (data.BitsLeft & 63); \
-	run = 0; \
-	EmitBitsMax(data); \
+// The DC codes of a run of blocks, written together. The encode loop only stores each block's DC
+// (dc, after the DC shift) and this writes the same codes EncodeDC would, one by one: a zero
+// difference as 11, any other d as Get2MagSign(d) + 1 in 2 * floor(log2) + 1 bits. Codes and
+// lengths come eight at a time from vector code, then two codes share each write and flush. In the
+// loop this saved about 30 instructions per block over coding each DC as it came.
+#ifndef VMX_DC_BATCH
+#define VMX_DC_BATCH 256
+#endif
+static VMX_ARM_NOINLINE void VMX_EncodeDcBatch(VMX_SLICE_DATA& data, short* dcs, int n, short& dcPred)
+{
+	alignas(16) uint32_t code[VMX_DC_BATCH];
+	alignas(16) uint32_t len[VMX_DC_BATCH];
+	vst1q_s16(dcs + n, vdupq_n_s16(0));
+	int16x8_t prev = vdupq_n_s16(dcPred);
+	const uint32x4_t three = vdupq_n_u32(3), two = vdupq_n_u32(2), c63 = vdupq_n_u32(63), one = vdupq_n_u32(1);
+	for (int i = 0; i < n; i += 8)
+	{
+		const int16x8_t d = vld1q_s16(dcs + i);
+		const int16x8_t p = vextq_s16(prev, d, 7);
+		prev = d;
+		const int32x4_t dv[2] = { vsubl_s16(vget_low_s16(d), vget_low_s16(p)), vsubl_high_s16(d, p) };
+		for (int h = 0; h < 2; h++)
+		{
+			// Get2MagSign on an int, as EncodeDC computes it.
+			const uint32x4_t in = vaddq_u32(vreinterpretq_u32_s32(veorq_s32(vaddq_s32(dv[h], dv[h]), vshrq_n_s32(dv[h], 15))), one);
+			const uint32x4_t nz = vtstq_s32(dv[h], dv[h]);
+			vst1q_u32(code + i + 4 * h, vbslq_u32(nz, in, three));
+			vst1q_u32(len + i + 4 * h, vbslq_u32(nz, vsubq_u32(c63, vshlq_n_u32(vclzq_u32(in), 1)), two));
+		}
+	}
+	dcPred = dcs[n - 1];
+	int i = 0;
+	for (; i + 1 < n; i += 2)
+	{
+		const int l0 = (int)len[i], l1 = (int)len[i + 1];
+		if (l0 + l1 <= 57)
+		{
+			data.BitsLeft -= l0 + l1;
+			data.Temp |= (((buffer_t)code[i] << l1) | code[i + 1]) << (data.BitsLeft & 63);
+			EmitBitsMax(data);
+		}
+		else
+		{
+			data.BitsLeft -= l0;
+			data.Temp |= (buffer_t)code[i] << (data.BitsLeft & 63);
+			EmitBitsMax(data);
+			data.BitsLeft -= l1;
+			data.Temp |= (buffer_t)code[i + 1] << (data.BitsLeft & 63);
+			EmitBitsMax(data);
+		}
+	}
+	if (i < n)
+	{
+		data.BitsLeft -= (int)len[i];
+		data.Temp |= (buffer_t)code[i] << (data.BitsLeft & 63);
+		EmitBitsMax(data);
+	}
 }
 
 // One (zero run, value) pair in a single write.
@@ -906,9 +952,9 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 	GolombZeroCodeLookup zeroLut;
 	int flatKey = -1;
 	short flatDc = 0;
-	// Flat blocks that repeat the previous DC each code as the 2-bit "11". Up to 12 of them are
-	// counted here and written in front of the next DC code: 24 + 31 bits fit in one write.
-	uint32_t dcZeroRun = 0;
+	// DCs waiting for VMX_EncodeDcBatch (8 spare for its vector tail).
+	alignas(16) short dcs[VMX_DC_BATCH + 8];
+	int nDc = 0;
 	int zeroScore = 0;
 	unsigned zeroProbe = 0;
 
@@ -920,16 +966,14 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			if ((x & 63) == 0) VMX_PrefetchRows<DupRows ? 4 : 8>(src, stride);
 			const int key = VMX_FlatBlockKey8<DupRows ? 4 : 8>(src, stride);
 			src += 8;
+			if (nDc == VMX_DC_BATCH)
+			{
+				VMX_EncodeDcBatch(dataDC, dcs, nDc, dcPred);
+				nDc = 0;
+			}
 			if (key >= 0 && key == flatKey)
 			{
-				if (flatDc == dcPred && dcZeroRun < 12)
-				{
-					dcZeroRun++;
-					numZeros += 64;
-					continue;
-				}
-				VMX_EncodeDCRun(dataDC, (flatDc - dcPred), dcZeroRun);
-				dcPred = flatDc;
+				dcs[nDc++] = flatDc;
 				numZeros += 64;
 				continue;
 			}
@@ -972,8 +1016,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			dc += dcround;
 			dc >>= dcshift;
 
-			VMX_EncodeDCRun(dataDC, (dc - dcPred), dcZeroRun);
-			dcPred = dc;
+			dcs[nDc++] = dc;
 
 			if (mIndex == 0)
 			{
@@ -1030,12 +1073,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
 	FlushRemainingBits(dataAC);
-	if (dcZeroRun)
-	{
-		dataDC.BitsLeft -= 2 * dcZeroRun;
-		dataDC.Temp |= ((1ULL << (2 * dcZeroRun)) - 1) << (dataDC.BitsLeft & 63);
-		EmitBitsMax(dataDC);
-	}
+	if (nDc) VMX_EncodeDcBatch(dataDC, dcs, nDc, dcPred);
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
 	s->AC = dataAC;
