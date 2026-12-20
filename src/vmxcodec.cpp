@@ -32,6 +32,7 @@
 #include <sched.h>
 #endif
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <iostream>
 #include <fstream>
@@ -1727,6 +1728,53 @@ inline void VMX_EncodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLI
 	VMX_EncodePlaneInternal16(instance, pPlane, s);
 }
 
+// The two parts of one progressive NV12/NV21 slice. Each writes its planes into the slice streams,
+// and Y comes first in them, so the chroma part of a slice runs only after its luma part. Every
+// plane ends on a byte boundary (FlushRemainingBits), so the bytes are the same whether one call
+// does both parts or two calls, on two threads, do one each.
+enum { VMX_NV12_LUMA = 1, VMX_NV12_CHROMA = 2 };
+static void VMX_EncodeSliceNV12(VMX_INSTANCE* instance, int i, int parts)
+{
+	VMX_PLANE y = instance->Planes[0];
+	VMX_PLANE u = instance->Planes[1];
+	VMX_PLANE v = instance->Planes[2];
+	const int sliceStride = instance->ImageStride * VMX_SLICE_HEIGHT;
+	const int sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
+	//NV21 is NV12 with the chroma pairs stored V,U: deinterleave it the same way and swap the destinations.
+	const bool swapUV = instance->ImageFormat == VMX_IMAGE_NV21;
+	VMX_PLANE& cu = swapUV ? v : u;
+	VMX_PLANE& cv = swapUV ? u : v;
+	//When the Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane stride), full
+	//slices encode Y straight from the image (the encoder only reads it), which saves copying it first.
+	//The last, partial slice still goes through the plane buffer.
+	VMX_PLANE yd = y;
+	yd.Data = instance->ImageData;
+	VMX_SLICE_SET* s = instance->Slices[i];
+	const bool d = instance->ImageStride == y.Stride && s->PixelSize.height == VMX_SLICE_HEIGHT;
+	if (parts & VMX_NV12_LUMA)
+	{
+		if (!d)
+		{
+			const BYTE* src = instance->ImageData + (i * sliceStride);
+			BYTE* dst = y.Data + s->Offset[0];
+			for (int r = 0; r < s->PixelSize.height; r++) memcpy(dst + r * y.Stride, src + r * instance->ImageStride, s->PixelSize.width);
+		}
+		VMX_EncodePlane(instance, d ? &yd : &y, s);
+	}
+	if (parts & VMX_NV12_CHROMA)
+	{
+		BYTE* srcUV = instance->ImageDataU + (i * sliceStrideU);
+#if defined(ARM64)
+		if (d && s->PixelSize.width == y.Stride && VMX_EncodeSliceChromaFromNV12(instance, s, srcUV, instance->ImageStrideU, swapUV)) return;
+#endif
+		VMX_NV12ToPlanar(nullptr, 0, srcUV, instance->ImageStrideU, nullptr, 0,
+			cu.Data + s->Offset[swapUV ? 2 : 1], cu.Stride,
+			cv.Data + s->Offset[swapUV ? 1 : 2], cv.Stride, s->PixelSize);
+		VMX_EncodePlane(instance, &u, s);
+		VMX_EncodePlane(instance, &v, s);
+	}
+}
+
 void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 {
 	VMX_PLANE y = instance->Planes[0];
@@ -1848,47 +1896,7 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			break;
 		case VMX_IMAGE_NV12:
 		case VMX_IMAGE_NV21:
-			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
-			{
-				//NV21 is NV12 with the chroma pairs stored V,U: deinterleave it the same way and swap the destinations.
-				const bool swapUV = instance->ImageFormat == VMX_IMAGE_NV21;
-				VMX_PLANE& cu = swapUV ? v : u;
-				VMX_PLANE& cv = swapUV ? u : v;
-				//When the Y rows are laid out exactly like the internal Y plane (ImageStride == Y plane stride), full
-				//slices encode Y straight from the image (the encoder only reads it), which saves copying it first.
-				//The last, partial slice still goes through the plane buffer.
-				VMX_PLANE yd = y;
-				yd.Data = instance->ImageData;
-				const bool directY = instance->ImageStride == y.Stride;
-				for (int i = startIndex; i < (startIndex + count); i++)
-				{
-					VMX_SLICE_SET* s = instance->Slices[i];
-					const bool d = directY && s->PixelSize.height == VMX_SLICE_HEIGHT;
-#if defined(ARM64)
-					if (d && s->PixelSize.width == y.Stride)
-					{
-						// Y comes first in the slice streams, so encode it before the chroma.
-						VMX_EncodePlane(instance, &yd, s);
-						if (VMX_EncodeSliceChromaFromNV12(instance, s, instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU, swapUV)) continue;
-						VMX_NV12ToPlanar(nullptr, 0,
-							instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU, nullptr, 0,
-							cu.Data + s->Offset[swapUV ? 2 : 1], cu.Stride,
-							cv.Data + s->Offset[swapUV ? 1 : 2], cv.Stride, s->PixelSize);
-						VMX_EncodePlane(instance, &u, s);
-						VMX_EncodePlane(instance, &v, s);
-						continue;
-					}
-#endif
-					VMX_NV12ToPlanar(instance->ImageData + (i * sliceStride), instance->ImageStride,
-						instance->ImageDataU + (i * sliceStrideU), instance->ImageStrideU,
-						d ? nullptr : y.Data + s->Offset[0], y.Stride,
-						cu.Data + s->Offset[swapUV ? 2 : 1], cu.Stride,
-						cv.Data + s->Offset[swapUV ? 1 : 2], cv.Stride, s->PixelSize);
-					VMX_EncodePlane(instance, d ? &yd : &y, s);
-					VMX_EncodePlane(instance, &u, s);
-					VMX_EncodePlane(instance, &v, s);
-				}
-			}
+			for (int i = startIndex; i < (startIndex + count); i++) VMX_EncodeSliceNV12(instance, i, VMX_NV12_LUMA | VMX_NV12_CHROMA);
 			break;
 		case VMX_IMAGE_YV12:
 			sliceStrideU = (instance->ImageStrideU * VMX_SLICE_HEIGHT) >> 1;
@@ -2196,6 +2204,36 @@ inline void VMX_EncodePlanes(VMX_INSTANCE* instance)
 	if (workers <= 1)
 	{
 		for (int i = 0; i < totalSlices; i++) VMX_EncodeSlices(instance, i, 1);
+		return;
+	}
+	if (instance->Format == VMX_FORMAT_PROGRESSIVE && (instance->ImageFormat == VMX_IMAGE_NV12 || instance->ImageFormat == VMX_IMAGE_NV21))
+	{
+		//Whole slices are equal units, so the frame ends with threads idle while the last few finish; a
+		//phone's little cores take two or three times as long on one as its big cores do. Hand out the
+		//luma of every slice first and then the chroma (a third of the work), so the units left at the
+		//end are short. All luma units are taken before any chroma unit, so the luma a chroma unit
+		//waits for is already running and the wait is rare and short.
+		std::unique_ptr<std::atomic<int>[]> lumaDone(new std::atomic<int>[totalSlices]);
+		for (int i = 0; i < totalSlices; i++) lumaDone[i].store(0, std::memory_order_relaxed);
+		std::atomic<int> nextUnit(0);
+		auto worker = [instance, totalSlices, &nextUnit, &lumaDone] {
+			int k;
+			while ((k = nextUnit.fetch_add(1, std::memory_order_relaxed)) < 2 * totalSlices)
+			{
+				if (k < totalSlices)
+				{
+					VMX_EncodeSliceNV12(instance, k, VMX_NV12_LUMA);
+					lumaDone[k].store(1, std::memory_order_release);
+					continue;
+				}
+				const int i = k - totalSlices;
+				while (!lumaDone[i].load(std::memory_order_acquire)) std::this_thread::yield();
+				VMX_EncodeSliceNV12(instance, i, VMX_NV12_CHROMA);
+			}
+		};
+		for (int i = 1; i < workers; i++) instance->Tasks->tasks[i]->Push(worker);
+		worker();
+		for (int i = 1; i < workers; i++) instance->Tasks->tasks[i]->Join();
 		return;
 	}
 	std::atomic<int> nextSlice(0);
