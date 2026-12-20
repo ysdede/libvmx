@@ -26,9 +26,9 @@ jobs:
           lscpu | grep -iE 'model name|vendor|cpu\(s\)|mhz|L2|L3' ; cat /proc/cpuinfo | grep -m2 -E 'CPU part|CPU implementer'
           b() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
-          git worktree add -q ../szs f06779f
+          git fetch -q origin +refs/heads/master:refs/remotes/origin/master +refs/heads/perf/enc8-half-rows:refs/remotes/origin/hr && git worktree add -q ../szs origin/master && git worktree add -q ../shr origin/hr
           bs zs $PWD/../szs/src
-          for x in in hf hz; do rm -rf ../s$x && cp -r ../szs ../s$x && cp exp/${x}_arm.cpp ../s$x/src/vmxcodec_arm.cpp && bs $x $PWD/../s$x/src; done
+          rm -rf ../sin && cp -r ../szs ../sin && bs in $PWD/../sin/src; bs hr $PWD/../shr/src
           ls -d bld-*
       - name: Photos
         run: |
@@ -71,5 +71,5 @@ jobs:
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in in sp hd sh; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in in hr; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
