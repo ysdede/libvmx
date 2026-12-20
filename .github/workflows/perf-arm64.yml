@@ -1,0 +1,72 @@
+name: ARM64 perf
+
+# Times the CPU codec on a GitHub ARM64 runner, the PR's base against its head, with
+# tools/perf_matrix/run_matrix.py. The report (ms per frame and bitstream/output hashes
+# per variant) goes to the job summary and an artifact. The job fails when any bitstream
+# or decoded frame differs from the base, so it also checks that an ARM change stays
+# bit-exact end to end. Timings come from a shared cloud VM: read them as a guide and
+# look at the spread between passes before trusting a small difference.
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tools/perf_matrix/**"
+      - ".github/workflows/perf-arm64.yml"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base ref to compare against"
+        default: "master"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04-arm
+    env:
+      CC: clang
+      CXX: clang++
+      BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run base vs head
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)" || true
+          python3 tools/perf_matrix/run_matrix.py \
+            --variant "base=${BASE}:cpu" --variant "head=HEAD:cpu" \
+            --threads 1 --res 1080 --iters 60 --passes 4 --out perf-arm64
+      - name: Report
+        if: always()
+        run: |
+          if [ -f perf-arm64/REPORT.md ]; then
+            cat perf-arm64/REPORT.md >> "$GITHUB_STEP_SUMMARY"
+            cat perf-arm64/REPORT.md
+          fi
+      # Where the head spends its time, by function (best effort: needs perf for the runner's kernel).
+      - name: Profile head
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/null
+          cmake -S tools/perf_matrix -B build-prof -DVMX_SRC="$PWD/src" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS="-g -fno-omit-frame-pointer" > /dev/null
+          cmake --build build-prof --parallel > /dev/null
+          for c in graphics noise; do
+            echo "### $c, 8-bit, 1080p, 1 thread"
+            sudo perf record -q -F 4000 -o "perf-$c.data" build-prof/vmx_perf_cpu_bench \
+              --res 1080 --threads 1 --iters 40 --bits 8 --content "$c" > /dev/null
+            sudo perf report -i "perf-$c.data" --stdio --no-children --sort symbol --percent-limit 0.5 2> /dev/null \
+              | grep -v "^#" | grep -v "^$" | head -30
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-arm64
+          path: perf-arm64
+          if-no-files-found: ignore

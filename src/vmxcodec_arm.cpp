@@ -42,1192 +42,419 @@
 }
 
 //===========================
-//IDCT Tables for 128bit SIMD
+//Forward DCT8x8 + Quantize + ZigZag, native NEON
 //===========================
-alignas(16) const short one_corr_128[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
-alignas(16) const short round_inv_row_128[8] = { IRND_INV_ROW, 0, IRND_INV_ROW, 0, IRND_INV_ROW, 0, IRND_INV_ROW, 0 };
-alignas(16) const short round_inv_col_128[8] = { IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL, IRND_INV_COL };
-alignas(16) const short round_inv_corr_128[8] = { IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR, IRND_INV_CORR };
+//
+// Bit-exact port of the SSE kernel in vmxcodec_x86.cpp (an AP-922 style
+// integer DCT). Every step keeps the SSE arithmetic exactly:
+//   _mm_adds/subs_epi16    -> vqaddq/vqsubq_s16 (same saturation)
+//   _mm_slli_epi16         -> vshlq_n_s16 (both wrap)
+//   _mm_mulhi_epi16(x, c)  -> vqdmulhq_n_s16(x, c / 2): every constant here is
+//                             even, so (2*x*(c/2)) >> 16 == (x*c) >> 16, and the
+//                             one saturating case (both operands -32768) cannot
+//                             occur because |c / 2| <= 16384.
+//   row pass (pmaddwd)     -> the same products summed with smull/smlal in 32
+//                             bits, which wrap like _mm_add_epi32; the rows are
+//                             transposed first so each lane holds one row and
+//                             the row tables become per-lane coefficient vectors.
+//   + round, >> 16, packs  -> vaddhn_s32: (a + round) >> 16 always fits in 16
+//                             bits, so _mm_packs_epi32 never saturates here.
+//   _mm_mulhi_epu16        -> umull/umull2 + uzp2
+//   _mm_sign_epi16(b, x)   -> b * clamp(x, -1, 1), wrapping like psignw
+//   zigzag shuffles        -> two table lookups per output row.
+// tests/fdct_ref_test.cpp checks this against a scalar model of the SSE code.
 
-alignas(16) const short round_inv_row_128_10[8] = { IRND_INV_ROW10, 0, IRND_INV_ROW10, 0, IRND_INV_ROW10, 0, IRND_INV_ROW10, 0 };
-alignas(16) const short round_inv_col_128_10[8] = { IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10, IRND_INV_COL10 };
-alignas(16) const short round_inv_corr_128_10[8] = { IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10, IRND_INV_CORR10 };
-
-alignas(16) const short tg_1_16_128[8] = { 13036, 13036, 13036, 13036, 13036, 13036, 13036, 13036 }; // tg * (2<<16) + 0.5
-alignas(16) const short tg_2_16_128[8] = { 27146, 27146, 27146, 27146, 27146, 27146, 27146, 27146 }; // tg * (2<<16) + 0.5
-alignas(16) const short tg_3_16_128[8] = { -21746, -21746, -21746, -21746, -21746, -21746, -21746, -21746 }; // tg * (2<<16) + 0.5
-alignas(16) const short cos_4_16_128[8] = { -19195, -19195, -19195, -19195, -19195, -19195, -19195, -19195 };// cos * (2<<16) + 0.5
-
-alignas(16) const short tab_i_04_128[] = {
-	16384, 21407, 16384, 8867,
-	16384, -8867, 16384, -21407,
-	16384, 8867, -16384, -21407,
-	-16384, 21407, 16384, -8867,
-	22725, 19266, 19266, -4520,
-	12873, -22725, 4520, -12873,
-	12873, 4520, -22725, -12873,
-	4520, 19266, 19266, -22725 };
-
-alignas(16) const short tab_i_17_128[] = {
-	22725, 29692, 22725, 12299,
-	22725, -12299, 22725, -29692,
-	22725, 12299, -22725, -29692,
-	-22725, 29692, 22725, -12299,
-	31521, 26722, 26722, -6270,
-	17855, -31521, 6270, -17855,
-	17855, 6270, -31521, -17855,
-	6270, 26722, 26722, -31521 };
-
-alignas(16) const short tab_i_26_128[] = {
-	21407, 27969, 21407, 11585,
-	21407, -11585, 21407, -27969,
-	21407, 11585, -21407, -27969,
-	-21407, 27969, 21407, -11585,
-	29692, 25172, 25172, -5906,
-	16819, -29692, 5906, -16819,
-	16819, 5906, -29692, -16819,
-	5906, 25172, 25172, -29692 };
-
-alignas(16) const short tab_i_35_128[] = {
-	19266, 25172, 19266, 10426,
-	19266, -10426, 19266, -25172,
-	19266, 10426, -19266, -25172,
-	-19266, 25172, 19266, -10426,
-	26722, 22654, 22654, -5315,
-	15137, -26722, 5315, -15137,
-	15137, 5315, -26722, -15137,
-	5315, 22654, 22654, -26722 };
-
-//===========================
-//FDCT Tables for 128bit SIMD
-//===========================
-
-alignas(16) const unsigned short ftab1_128[] = {
-	16384, 16384, 22725, 19266, 56669, 44129, 42811, 52663,
-	16384, 16384, 12873, 4520, 21407, 8867, 19266, 61016,
-	16384, 49152, 12873, 42811, 21407, 56669, 19266, 42811,
-	49152, 16384, 4520, 19266, 8867, 44129, 4520, 52663
+// Row-pass constants, one lane per row (= vertical frequency). The SSE code
+// multiplies with four AP-922 tables, used by the rows in the order
+// 1,2,3,4,1,4,3,2. Every entry of those tables is one of these seven per-row
+// constants or its negation, so each output is four products with fixed
+// signs (smlal/smlsl). The products and the 32-bit wrap-around sum are the
+// same as with _mm_madd_epi16, so the result is bit-exact.
+//   out0 = n*s0 + n*s1 + n*s2 + n*s3      out4 = n*s0 - n*s1 - n*s2 + n*s3
+//   out2 = A*s0 + B*s1 - B*s2 - A*s3      out6 = B*s0 - A*s1 + A*s2 - B*s3
+//   out1 = c1*d0 + c3*d1 + c5*d2 + c7*d3  out3 = c3*d0 - c7*d1 - c1*d2 - c5*d3
+//   out5 = c5*d0 - c1*d1 + c7*d2 + c3*d3  out7 = c7*d0 - c5*d1 + c3*d2 - c1*d3
+// with s[i] = x[i] + x[7-i] and d[i] = x[i] - x[7-i] (saturating).
+alignas(16) static const int16_t kFdctRowConst[7][8] = {
+	{ 16384, 22725, 21407, 19266, 16384, 19266, 21407, 22725 }, // n
+	{ 21407, 29692, 27969, 25172, 21407, 25172, 27969, 29692 }, // A
+	{ 8867, 12299, 11585, 10426, 8867, 10426, 11585, 12299 }, // B
+	{ 22725, 31521, 29692, 26722, 22725, 26722, 29692, 31521 }, // c1
+	{ 19266, 26722, 25172, 22654, 19266, 22654, 25172, 26722 }, // c3
+	{ 12873, 17855, 16819, 15137, 12873, 15137, 16819, 17855 }, // c5
+	{ 4520, 6270, 5906, 5315, 4520, 5315, 5906, 6270 }, // c7
 };
 
-alignas(16) const unsigned short ftab2_128[] = {
-	22725, 22725, 31521, 26722, 53237, 35844, 34015, 47681,
-	22725, 22725, 17855, 6270, 29692, 12299, 26722, 59266,
-	22725, 42811, 17855, 34015, 29692, 53237, 26722, 34015,
-	42811, 22725, 6270, 26722, 12299, 35844, 6270, 47681
+// Zigzag as byte indices into the 8 row-major coefficient rows: the first 8
+// entries index rows 0-3 (bytes 0-63), the last 8 rows 4-7; 255 selects nothing.
+alignas(16) static const uint8_t kZigZag[16][16] = {
+	// kZigZagLo
+	{ 0, 1, 2, 3, 16, 17, 32, 33, 18, 19, 4, 5, 6, 7, 20, 21 },
+	{ 34, 35, 48, 49, 255, 255, 50, 51, 36, 37, 22, 23, 8, 9, 10, 11 },
+	{ 24, 25, 38, 39, 52, 53, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 54, 55, 40, 41, 26, 27, 12, 13, 14, 15, 28, 29, 42, 43, 56, 57 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 58, 59, 44, 45, 30, 31, 46, 47, 60, 61, 255, 255, 255, 255, 255, 255 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 63, 255, 255, 255, 255 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	// kZigZagHi
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 255, 255, 255, 255, 0, 1, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 255, 255, 255, 255, 255, 255, 2, 3, 16, 17, 32, 33, 18, 19, 4, 5 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+	{ 6, 7, 20, 21, 34, 35, 48, 49, 50, 51, 36, 37, 22, 23, 8, 9 },
+	{ 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 10, 11, 24, 25, 38, 39 },
+	{ 52, 53, 54, 55, 40, 41, 26, 27, 12, 13, 255, 255, 14, 15, 28, 29 },
+	{ 42, 43, 56, 57, 58, 59, 44, 45, 30, 31, 46, 47, 60, 61, 62, 63 },
 };
 
-alignas(16) const unsigned short ftab3_128[] = {
-	21407, 21407, 29692, 25172, 53951, 37567, 35844, 48717,
-	21407, 21407, 16819, 5906, 27969, 11585, 25172, 59630,
-	21407, 44129, 16819, 35844, 27969, 53951, 25172, 35844,
-	44129, 21407, 5906, 25172, 11585, 37567, 5906, 48717
-};
+static inline int16x8_t VMX_MulHiU16(int16x8_t a, uint16x8_t b)
+{
+	uint16x8_t ua = vreinterpretq_u16_s16(a);
+	uint32x4_t lo = vmull_u16(vget_low_u16(ua), vget_low_u16(b));
+	uint32x4_t hi = vmull_high_u16(ua, b);
+	return vreinterpretq_s16_u16(vuzp2q_u16(vreinterpretq_u16_u32(lo), vreinterpretq_u16_u32(hi)));
+}
 
-alignas(16) const unsigned short ftab4_128[] = {
-	19266, 19266, 26722, 22654, 55110, 40364, 38814, 50399,
-	19266, 19266, 15137, 5315, 25172, 10426, 22654, 60221,
-	19266, 46270, 15137, 38814, 25172, 55110, 22654, 38814,
-	46270, 19266, 5315, 22654, 10426, 40364, 5315, 50399
-};
+static inline void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2, int16x8_t& r3,
+	int16x8_t& r4, int16x8_t& r5, int16x8_t& r6, int16x8_t& r7)
+{
+	int16x8_t a0 = vtrn1q_s16(r0, r1), a1 = vtrn2q_s16(r0, r1);
+	int16x8_t a2 = vtrn1q_s16(r2, r3), a3 = vtrn2q_s16(r2, r3);
+	int16x8_t a4 = vtrn1q_s16(r4, r5), a5 = vtrn2q_s16(r4, r5);
+	int16x8_t a6 = vtrn1q_s16(r6, r7), a7 = vtrn2q_s16(r6, r7);
 
+	int32x4_t b0 = vtrn1q_s32(vreinterpretq_s32_s16(a0), vreinterpretq_s32_s16(a2));
+	int32x4_t b2 = vtrn2q_s32(vreinterpretq_s32_s16(a0), vreinterpretq_s32_s16(a2));
+	int32x4_t b1 = vtrn1q_s32(vreinterpretq_s32_s16(a1), vreinterpretq_s32_s16(a3));
+	int32x4_t b3 = vtrn2q_s32(vreinterpretq_s32_s16(a1), vreinterpretq_s32_s16(a3));
+	int32x4_t b4 = vtrn1q_s32(vreinterpretq_s32_s16(a4), vreinterpretq_s32_s16(a6));
+	int32x4_t b6 = vtrn2q_s32(vreinterpretq_s32_s16(a4), vreinterpretq_s32_s16(a6));
+	int32x4_t b5 = vtrn1q_s32(vreinterpretq_s32_s16(a5), vreinterpretq_s32_s16(a7));
+	int32x4_t b7 = vtrn2q_s32(vreinterpretq_s32_s16(a5), vreinterpretq_s32_s16(a7));
+
+	r0 = vreinterpretq_s16_s64(vtrn1q_s64(vreinterpretq_s64_s32(b0), vreinterpretq_s64_s32(b4)));
+	r4 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b0), vreinterpretq_s64_s32(b4)));
+	r1 = vreinterpretq_s16_s64(vtrn1q_s64(vreinterpretq_s64_s32(b1), vreinterpretq_s64_s32(b5)));
+	r5 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b1), vreinterpretq_s64_s32(b5)));
+	r2 = vreinterpretq_s16_s64(vtrn1q_s64(vreinterpretq_s64_s32(b2), vreinterpretq_s64_s32(b6)));
+	r6 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b2), vreinterpretq_s64_s32(b6)));
+	r3 = vreinterpretq_s16_s64(vtrn1q_s64(vreinterpretq_s64_s32(b3), vreinterpretq_s64_s32(b7)));
+	r7 = vreinterpretq_s16_s64(vtrn2q_s64(vreinterpretq_s64_s32(b3), vreinterpretq_s64_s32(b7)));
+}
+
+// Quantize one row of 8 coefficients. matrix rows are 64 entries apart:
+// correction, reciprocal, scale.
+static inline int16x8_t VMX_FdctQuant(int16x8_t x, const unsigned short* matrix)
+{
+	int16x8_t b = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_s16(vabsq_s16(x)), vld1q_u16(matrix)));
+	b = VMX_MulHiU16(b, vld1q_u16(matrix + 64));
+	b = VMX_MulHiU16(b, vld1q_u16(matrix + 128));
+	return vmulq_s16(b, vmaxq_s16(vminq_s16(x, vdupq_n_s16(1)), vdupq_n_s16(-1)));
+}
+
+// One horizontal output of the row pass for all 8 rows:
+// (c0*v0 +/- c1*v1 +/- c2*v2 +/- c3*v3 + round) >> 16, with Neg1-3 picking
+// the minus signs.
+template <bool Neg1, bool Neg2, bool Neg3>
+static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1, int16x8_t c1,
+	int16x8_t v2, int16x8_t c2, int16x8_t v3, int16x8_t c3, int32x4_t round)
+{
+	int32x4_t lo = vmull_s16(vget_low_s16(v0), vget_low_s16(c0));
+	int32x4_t hi = vmull_high_s16(v0, c0);
+	if (Neg1) { lo = vmlsl_s16(lo, vget_low_s16(v1), vget_low_s16(c1)); hi = vmlsl_high_s16(hi, v1, c1); }
+	else { lo = vmlal_s16(lo, vget_low_s16(v1), vget_low_s16(c1)); hi = vmlal_high_s16(hi, v1, c1); }
+	if (Neg2) { lo = vmlsl_s16(lo, vget_low_s16(v2), vget_low_s16(c2)); hi = vmlsl_high_s16(hi, v2, c2); }
+	else { lo = vmlal_s16(lo, vget_low_s16(v2), vget_low_s16(c2)); hi = vmlal_high_s16(hi, v2, c2); }
+	if (Neg3) { lo = vmlsl_s16(lo, vget_low_s16(v3), vget_low_s16(c3)); hi = vmlsl_high_s16(hi, v3, c3); }
+	else { lo = vmlal_s16(lo, vget_low_s16(v3), vget_low_s16(c3)); hi = vmlal_high_s16(hi, v3, c3); }
+	return vaddhn_high_s32(vaddhn_s32(lo, round), hi, round);
+}
+
+// The row pass has to stay inside its callers: as a separate call it costs about 5% on Cortex-A55.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VMX_FORCEINLINE __forceinline
+#else
+#define VMX_FORCEINLINE inline __attribute__((always_inline))
+#endif
+template <int ShiftRow, int RoundRow>
+static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
+	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const unsigned short* matrix, int16x8_t* out)
+{
+	static_assert(ShiftRow == 16, "vaddhn narrows by exactly 16 bits");
+	// Row pass. After the transpose, vector c holds column c of every row.
+	VMX_Transpose8x8(r0, r1, r2, r3, r4, r5, r6, r7);
+	int16x8_t s0 = vqaddq_s16(r0, r7), d0 = vqsubq_s16(r0, r7);
+	int16x8_t s1 = vqaddq_s16(r1, r6), d1 = vqsubq_s16(r1, r6);
+	int16x8_t s2 = vqaddq_s16(r2, r5), d2 = vqsubq_s16(r2, r5);
+	int16x8_t s3 = vqaddq_s16(r3, r4), d3 = vqsubq_s16(r3, r4);
+
+	const int32x4_t round = vdupq_n_s32(RoundRow);
+	const int16x8_t n = vld1q_s16(kFdctRowConst[0]);
+	const int16x8_t A = vld1q_s16(kFdctRowConst[1]);
+	const int16x8_t B = vld1q_s16(kFdctRowConst[2]);
+	const int16x8_t c1 = vld1q_s16(kFdctRowConst[3]);
+	const int16x8_t c3 = vld1q_s16(kFdctRowConst[4]);
+	const int16x8_t c5 = vld1q_s16(kFdctRowConst[5]);
+	const int16x8_t c7 = vld1q_s16(kFdctRowConst[6]);
+	int16x8_t y0 = VMX_FdctRowOut<false, false, false>(s0, n, s1, n, s2, n, s3, n, round);
+	int16x8_t y4 = VMX_FdctRowOut<true, true, false>(s0, n, s1, n, s2, n, s3, n, round);
+	int16x8_t y2 = VMX_FdctRowOut<false, true, true>(s0, A, s1, B, s2, B, s3, A, round);
+	int16x8_t y6 = VMX_FdctRowOut<true, false, true>(s0, B, s1, A, s2, A, s3, B, round);
+	int16x8_t y1 = VMX_FdctRowOut<false, false, false>(d0, c1, d1, c3, d2, c5, d3, c7, round);
+	int16x8_t y3 = VMX_FdctRowOut<true, true, true>(d0, c3, d1, c7, d2, c1, d3, c5, round);
+	int16x8_t y5 = VMX_FdctRowOut<true, false, false>(d0, c5, d1, c1, d2, c7, d3, c3, round);
+	int16x8_t y7 = VMX_FdctRowOut<true, false, true>(d0, c7, d1, c5, d2, c3, d3, c1, round);
+	VMX_Transpose8x8(y0, y1, y2, y3, y4, y5, y6, y7);
+
+	// Quantize: sign(x) * mulhi(mulhi(|x| + corr, recip), scale).
+	y0 = VMX_FdctQuant(y0, matrix + 0);
+	y1 = VMX_FdctQuant(y1, matrix + 8);
+	y2 = VMX_FdctQuant(y2, matrix + 16);
+	y3 = VMX_FdctQuant(y3, matrix + 24);
+	y4 = VMX_FdctQuant(y4, matrix + 32);
+	y5 = VMX_FdctQuant(y5, matrix + 40);
+	y6 = VMX_FdctQuant(y6, matrix + 48);
+	y7 = VMX_FdctQuant(y7, matrix + 56);
+
+	// Zigzag.
+	int8x16x4_t lo = { { vreinterpretq_s8_s16(y0), vreinterpretq_s8_s16(y1), vreinterpretq_s8_s16(y2), vreinterpretq_s8_s16(y3) } };
+	int8x16x4_t hi = { { vreinterpretq_s8_s16(y4), vreinterpretq_s8_s16(y5), vreinterpretq_s8_s16(y6), vreinterpretq_s8_s16(y7) } };
+	out[0] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[0])));
+	out[1] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[1])), hi, vld1q_u8(kZigZag[9])));
+	out[2] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[2])), hi, vld1q_u8(kZigZag[10])));
+	out[3] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[3])));
+	out[4] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[12])));
+	out[5] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[5])), hi, vld1q_u8(kZigZag[13])));
+	out[6] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[6])), hi, vld1q_u8(kZigZag[14])));
+	out[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[15])));
+}
+
+template <int ShiftCol, int ShiftRow, int RoundRow>
+static inline void VMX_FDCT_8X8_QUANT_ZIG_NEON(int16x8_t x0, int16x8_t x1, int16x8_t x2, int16x8_t x3,
+	int16x8_t x4, int16x8_t x5, int16x8_t x6, int16x8_t x7, const unsigned short* matrix, int16x8_t* out)
+{
+	// Column pass (vertical 1-D DCT, one column per lane).
+	int16x8_t x0m7 = vqsubq_s16(x0, x7);
+	int16x8_t x07 = vqaddq_s16(x7, x0);
+	int16x8_t x2m5 = vqsubq_s16(x2, x5);
+	int16x8_t x25 = vqaddq_s16(x5, x2);
+	int16x8_t x3m4 = vqsubq_s16(x3, x4);
+	int16x8_t x34 = vqaddq_s16(x4, x3);
+	int16x8_t x1m6 = vqsubq_s16(x1, x6);
+	int16x8_t x16 = vqaddq_s16(x6, x1);
+
+	int16x8_t tm03 = vqsubq_s16(x07, x34);
+	int16x8_t tm12 = vqsubq_s16(x16, x25);
+	x34 = vqaddq_s16(x34, x34);
+	x25 = vqaddq_s16(x25, x25);
+	int16x8_t tp03 = vqaddq_s16(x34, tm03);
+	int16x8_t tp12 = vqaddq_s16(x25, tm12);
+
+	x2m5 = vshlq_n_s16(x2m5, ShiftCol + 1);
+	x1m6 = vshlq_n_s16(x1m6, ShiftCol + 1);
+	tp03 = vshlq_n_s16(tp03, ShiftCol);
+	tp12 = vshlq_n_s16(tp12, ShiftCol);
+	tm03 = vshlq_n_s16(tm03, ShiftCol);
+	tm12 = vshlq_n_s16(tm12, ShiftCol);
+	x3m4 = vshlq_n_s16(x3m4, ShiftCol);
+	x0m7 = vshlq_n_s16(x0m7, ShiftCol);
+
+	int16x8_t r4 = vqsubq_s16(tp03, tp12);
+	int16x8_t diff = vqsubq_s16(x1m6, x2m5);
+	tp12 = vqaddq_s16(tp12, tp12);
+	x2m5 = vqaddq_s16(x2m5, x2m5);
+	int16x8_t r0 = vqaddq_s16(tp12, r4);
+	int16x8_t sum = vqaddq_s16(x2m5, diff);
+
+	const int16x8_t one = vdupq_n_s16(1);
+	const int16_t tan1h = (int16_t)FDCT_TAN1 / 2;
+	const int16_t tan2h = (int16_t)FDCT_TAN2 / 2;
+	const int16_t tan3h = (int16_t)FDCT_TAN3 / 2;
+	const int16_t sqrt2h = (int16_t)FDCT_SQRT2 / 2;
+
+	int16x8_t r6 = vqsubq_s16(vqdmulhq_n_s16(tm03, tan2h), tm12);
+	int16x8_t r2 = vqaddq_s16(vqdmulhq_n_s16(tm12, tan2h), tm03);
+	int16x8_t tp65 = vorrq_s16(vqdmulhq_n_s16(sum, sqrt2h), one);
+	r2 = vorrq_s16(r2, one);
+	r6 = vorrq_s16(r6, one);
+	int16x8_t tm65 = vqdmulhq_n_s16(diff, sqrt2h);
+
+	int16x8_t tm465 = vqsubq_s16(x3m4, tm65);
+	int16x8_t tm765 = vqsubq_s16(x0m7, tp65);
+	int16x8_t tp765 = vqaddq_s16(tp65, x0m7);
+	int16x8_t tp465 = vqaddq_s16(tm65, x3m4);
+
+	int16x8_t tmp3 = vqaddq_s16(vqdmulhq_n_s16(tm465, tan3h), tm465);
+	int16x8_t tmp4 = vqdmulhq_n_s16(tp465, tan1h);
+	int16x8_t tmp5 = vqaddq_s16(vqdmulhq_n_s16(tm765, tan3h), tm765);
+	int16x8_t tmp6 = vqdmulhq_n_s16(tp765, tan1h);
+
+	int16x8_t r1 = vqaddq_s16(tmp4, tp765);
+	int16x8_t r3 = vqsubq_s16(tm765, tmp3);
+	int16x8_t r5 = vqaddq_s16(tm465, tmp5);
+	int16x8_t r7 = vqsubq_s16(tmp6, tp465);
+
+	VMX_FdctRowQuantZig<ShiftRow, RoundRow>(r0, r1, r2, r3, r4, r5, r6, r7, matrix, out);
+}
+static inline void VMX_StoreFdctOut(const int16x8_t* o, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+{
+	*out0 = vreinterpretq_m128i_s16(o[0]);
+	*out1 = vreinterpretq_m128i_s16(o[1]);
+	*out2 = vreinterpretq_m128i_s16(o[2]);
+	*out3 = vreinterpretq_m128i_s16(o[3]);
+	*out4 = vreinterpretq_m128i_s16(o[4]);
+	*out5 = vreinterpretq_m128i_s16(o[5]);
+	*out6 = vreinterpretq_m128i_s16(o[6]);
+	*out7 = vreinterpretq_m128i_s16(o[7]);
+}
 
 //Forward DCT8x8 + Quantize + ZigZag
 void VMX_FDCT_8X8_QUANT_ZIG_128(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
-
-	// Load input
-	__m128i in0 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in1 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in2 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in3 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in4 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in5 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in6 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-	__m128i in7 = _mm_loadl_epi64((__m128i*) & src[0]);
-	src += stride;
-
-	in0 = _mm_cvtepu8_epi16(in0);
-	in1 = _mm_cvtepu8_epi16(in1);
-	in2 = _mm_cvtepu8_epi16(in2);
-	in3 = _mm_cvtepu8_epi16(in3);
-	in4 = _mm_cvtepu8_epi16(in4);
-	in5 = _mm_cvtepu8_epi16(in5);
-	in6 = _mm_cvtepu8_epi16(in6);
-	in7 = _mm_cvtepu8_epi16(in7);
-
-	__m128i vadd = _mm_set1_epi16(addVal);
-	in0 = _mm_adds_epi16(in0, vadd);
-	in1 = _mm_adds_epi16(in1, vadd);
-	in2 = _mm_adds_epi16(in2, vadd);
-	in3 = _mm_adds_epi16(in3, vadd);
-	in4 = _mm_adds_epi16(in4, vadd);
-	in5 = _mm_adds_epi16(in5, vadd);
-	in6 = _mm_adds_epi16(in6, vadd);
-	in7 = _mm_adds_epi16(in7, vadd);
-
-	// Load input data
-	__m128i xmm0 = in0;
-	__m128i xmm2 = in2;
-	__m128i xmm3 = xmm0;
-	__m128i xmm4 = xmm2;
-	__m128i xmm7 = in7;
-	__m128i xmm5 = in5;
-
-	// First stage
-	xmm0 = _mm_subs_epi16(xmm0, xmm7);
-	xmm7 = _mm_adds_epi16(xmm7, xmm3);
-	xmm2 = _mm_subs_epi16(xmm2, xmm5);
-	xmm5 = _mm_adds_epi16(xmm5, xmm4);
-
-	xmm3 = in3;
-	xmm4 = in4;
-	__m128i xmm1 = xmm3;
-	xmm3 = _mm_subs_epi16(xmm3, xmm4);
-	xmm4 = _mm_adds_epi16(xmm4, xmm1);
-
-	__m128i xmm6 = in6;
-	xmm1 = in1;
-	__m128i tmp = xmm1;
-	xmm1 = _mm_subs_epi16(xmm1, xmm6);
-	xmm6 = _mm_adds_epi16(xmm6, tmp);
-
-	// Second stage
-	__m128i tm03 = _mm_subs_epi16(xmm7, xmm4);
-	__m128i tm12 = _mm_subs_epi16(xmm6, xmm5);
-	xmm4 = _mm_adds_epi16(xmm4, xmm4);
-	xmm5 = _mm_adds_epi16(xmm5, xmm5);
-
-	__m128i tp03 = _mm_adds_epi16(xmm4, tm03);
-	__m128i tp12 = _mm_adds_epi16(xmm5, tm12);
-
-	// Shift operations
-	xmm2 = _mm_slli_epi16(xmm2, SHIFT_FRW_COL + 1);
-	xmm1 = _mm_slli_epi16(xmm1, SHIFT_FRW_COL + 1);
-	tp03 = _mm_slli_epi16(tp03, SHIFT_FRW_COL);
-	tp12 = _mm_slli_epi16(tp12, SHIFT_FRW_COL);
-	tm03 = _mm_slli_epi16(tm03, SHIFT_FRW_COL);
-	tm12 = _mm_slli_epi16(tm12, SHIFT_FRW_COL);
-	xmm3 = _mm_slli_epi16(xmm3, SHIFT_FRW_COL);
-	xmm0 = _mm_slli_epi16(xmm0, SHIFT_FRW_COL);
-
-	// Output calculations
-	in4 = _mm_subs_epi16(tp03, tp12);
-	__m128i diff = _mm_subs_epi16(xmm1, xmm2);
-	tp12 = _mm_adds_epi16(tp12, tp12);
-	xmm2 = _mm_adds_epi16(xmm2, xmm2);
-	in0 = _mm_adds_epi16(tp12, in4);
-
-	__m128i sum = _mm_adds_epi16(xmm2, diff);
-
-	// Tan2
-	__m128i tan2v = _mm_set1_epi16(FDCT_TAN2);
-	__m128i tmp1 = _mm_mulhi_epi16(tan2v, tm03);
-	in6 = _mm_subs_epi16(tmp1, tm12);
-	__m128i tmp2 = _mm_mulhi_epi16(tan2v, tm12);
-	in2 = _mm_adds_epi16(tmp2, tm03);
-
-	// Sqrt2
-	__m128i sqrt2v = _mm_set1_epi16(FDCT_SQRT2);
-	__m128i rounder = _mm_set1_epi16(FDCT_ROUND1);
-
-	__m128i tp65 = _mm_mulhi_epi16(sum, sqrt2v);
-	in2 = _mm_or_si128(in2, rounder);
-	in6 = _mm_or_si128(in6, rounder);
-	__m128i tm65 = _mm_mulhi_epi16(diff, sqrt2v);
-	tp65 = _mm_or_si128(tp65, rounder);
-
-	// Final calculations
-	__m128i tm465 = _mm_subs_epi16(xmm3, tm65);
-	__m128i tm765 = _mm_subs_epi16(xmm0, tp65);
-	__m128i tp765 = _mm_adds_epi16(tp65, xmm0);
-	__m128i tp465 = _mm_adds_epi16(tm65, xmm3);
-
-	__m128i tan3v = _mm_set1_epi16(FDCT_TAN3);
-	__m128i tan1v = _mm_set1_epi16(FDCT_TAN1);
-
-	__m128i tmp3 = _mm_mulhi_epi16(tm465, tan3v);
-	__m128i tmp4 = _mm_mulhi_epi16(tp465, tan1v);
-	tmp3 = _mm_adds_epi16(tmp3, tm465);
-
-	__m128i tmp5 = _mm_mulhi_epi16(tm765, tan3v);
-	tmp5 = _mm_adds_epi16(tmp5, tm765);
-	__m128i tmp6 = _mm_mulhi_epi16(tp765, tan1v);
-
-	in1 = _mm_adds_epi16(tmp4, tp765);
-	in3 = _mm_subs_epi16(tm765, tmp3);
-	in5 = _mm_adds_epi16(tm465, tmp5);
-	in7 = _mm_subs_epi16(tmp6, tp465);
-
-	__m128i round = _mm_set1_epi32(RND_FRW_ROW);
-	/////////////////////
-	//ROW 0
-	/////////////////////
-	xmm0 = in0;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	__m128i temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[8]));
-	__m128i temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[16]));
-	__m128i temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[24]));
-	__m128i temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in0 = xmm0;
-
-	/////////////////////
-	//ROW 1
-	/////////////////////
-	xmm0 = in1;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in1 = xmm0;
-
-	/////////////////////
-	//ROW 2
-	/////////////////////
-	xmm0 = in2;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in2 = xmm0;
-
-	/////////////////////
-	//ROW 3
-	/////////////////////
-	xmm0 = in3;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in3 = xmm0;
-
-	/////////////////////
-	//ROW 4
-	/////////////////////
-	xmm0 = in4;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in4 = xmm0;
-
-	/////////////////////
-	//ROW 5
-	/////////////////////
-	xmm0 = in5;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in5 = xmm0;
-
-	/////////////////////
-	//ROW 6
-	/////////////////////
-	xmm0 = in6;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in6 = xmm0;
-
-	/////////////////////
-	//ROW 7
-	/////////////////////
-	xmm0 = in7;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in7 = xmm0;
-
-	//===================
-	//BEGIN QUANTIZATION. We eliminate the 4 shift back and forth by doing DCT and QUANTIZE together! 
-	// This also improves the quality slightly due to less rounding errors...
-	//===================
-
-	//abs source
-	__m128i b0 = _mm_abs_epi16(in0);
-	__m128i b1 = _mm_abs_epi16(in1);
-	__m128i b2 = _mm_abs_epi16(in2);
-	__m128i b3 = _mm_abs_epi16(in3);
-	__m128i b4 = _mm_abs_epi16(in4);
-	__m128i b5 = _mm_abs_epi16(in5);
-	__m128i b6 = _mm_abs_epi16(in6);
-	__m128i b7 = _mm_abs_epi16(in7);
-
-	//////shift 4 bits
-	//b0 = _mm_slli_epi16(b0, 4);
-	//b1 = _mm_slli_epi16(b1, 4);
-	//b2 = _mm_slli_epi16(b2, 4);
-	//b3 = _mm_slli_epi16(b3, 4);
-	//b4 = _mm_slli_epi16(b4, 4);
-	//b5 = _mm_slli_epi16(b5, 4);
-	//b6 = _mm_slli_epi16(b6, 4);
-	//b7 = _mm_slli_epi16(b7, 4);
-
-	//load correction
-	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
-	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
-	__m128i c2 = _mm_load_si128((__m128i*) & matrix[16]);
-	__m128i c3 = _mm_load_si128((__m128i*) & matrix[24]);
-	__m128i c4 = _mm_load_si128((__m128i*) & matrix[32]);
-	__m128i c5 = _mm_load_si128((__m128i*) & matrix[40]);
-	__m128i c6 = _mm_load_si128((__m128i*) & matrix[48]);
-	__m128i c7 = _mm_load_si128((__m128i*) & matrix[56]);
-
-	//add correction
-	b0 = _mm_add_epi16(b0, c0);
-	b1 = _mm_add_epi16(b1, c1);
-	b2 = _mm_add_epi16(b2, c2);
-	b3 = _mm_add_epi16(b3, c3);
-	b4 = _mm_add_epi16(b4, c4);
-	b5 = _mm_add_epi16(b5, c5);
-	b6 = _mm_add_epi16(b6, c6);
-	b7 = _mm_add_epi16(b7, c7);
-
-	//load reciprocal
-	c0 = _mm_load_si128((__m128i*) & matrix[64]);
-	c1 = _mm_load_si128((__m128i*) & matrix[72]);
-	c2 = _mm_load_si128((__m128i*) & matrix[80]);
-	c3 = _mm_load_si128((__m128i*) & matrix[88]);
-	c4 = _mm_load_si128((__m128i*) & matrix[96]);
-	c5 = _mm_load_si128((__m128i*) & matrix[104]);
-	c6 = _mm_load_si128((__m128i*) & matrix[112]);
-	c7 = _mm_load_si128((__m128i*) & matrix[120]);
-
-	//multiply reciprocal
-	b0 = _mm_mulhi_epu16(b0, c0);
-	b1 = _mm_mulhi_epu16(b1, c1);
-	b2 = _mm_mulhi_epu16(b2, c2);
-	b3 = _mm_mulhi_epu16(b3, c3);
-	b4 = _mm_mulhi_epu16(b4, c4);
-	b5 = _mm_mulhi_epu16(b5, c5);
-	b6 = _mm_mulhi_epu16(b6, c6);
-	b7 = _mm_mulhi_epu16(b7, c7);
-
-	//load scale
-	c0 = _mm_load_si128((__m128i*) & matrix[128]);
-	c1 = _mm_load_si128((__m128i*) & matrix[136]);
-	c2 = _mm_load_si128((__m128i*) & matrix[144]);
-	c3 = _mm_load_si128((__m128i*) & matrix[152]);
-	c4 = _mm_load_si128((__m128i*) & matrix[160]);
-	c5 = _mm_load_si128((__m128i*) & matrix[168]);
-	c6 = _mm_load_si128((__m128i*) & matrix[176]);
-	c7 = _mm_load_si128((__m128i*) & matrix[184]);
-
-	//multiply scale
-	b0 = _mm_mulhi_epu16(b0, c0);
-	b1 = _mm_mulhi_epu16(b1, c1);
-	b2 = _mm_mulhi_epu16(b2, c2);
-	b3 = _mm_mulhi_epu16(b3, c3);
-	b4 = _mm_mulhi_epu16(b4, c4);
-	b5 = _mm_mulhi_epu16(b5, c5);
-	b6 = _mm_mulhi_epu16(b6, c6);
-	b7 = _mm_mulhi_epu16(b7, c7);
-
-	//sign
-	in0 = _mm_sign_epi16(b0, in0);
-	in1 = _mm_sign_epi16(b1, in1);
-	in2 = _mm_sign_epi16(b2, in2);
-	in3 = _mm_sign_epi16(b3, in3);
-	in4 = _mm_sign_epi16(b4, in4);
-	in5 = _mm_sign_epi16(b5, in5);
-	in6 = _mm_sign_epi16(b6, in6);
-	in7 = _mm_sign_epi16(b7, in7);
-
-	//===================
-	//BEGIN ZIG ZAG. ~38 instructions. Probably not optimal, but sure beats using a loop!
-	//===================
-
-	__m128i r0 = _mm_unpacklo_epi16(in0, in1); 	//0	8	1	9	2	10	3	11
-	__m128i r1 = _mm_unpackhi_epi16(in0, in1); 	//4	12	5	13	6	14	7	15
-	__m128i r2 = _mm_unpacklo_epi16(in2, in3); 	// 16	24	17	25	18	26	19	27
-	__m128i r3 = _mm_unpackhi_epi16(in2, in3); 	//20	28	21	29	22	30	23	31
-	__m128i r4 = _mm_unpacklo_epi16(in4, in5); 	//32	40	33	41	34	42	35	43
-	__m128i r5 = _mm_unpackhi_epi16(in4, in5); 	//36	44	37	45	38	46	39	47
-	__m128i r6 = _mm_unpacklo_epi16(in6, in7); 	//48	56	49	57	50	58	51	59
-	__m128i r7 = _mm_unpackhi_epi16(in6, in7); 	//52	60	53	61	54	62	55	63		
-
-	in0 = _mm_shuffle_epi8(r0, _mm_set_epi8(11, 10, 13, 12, 9, 8, 7, 6, -1, -1, 3, 2, 5, 4, 1, 0));
-	in2 = _mm_slli_si128(in2, 6);
-	in0 = _mm_blend_epi16(in0, in2, 0x8);
-	__m128i t = _mm_blend_epi16(r2, r4, 1);
-	in1 = _mm_blend_epi16(r0, r1, 5);
-	t = _mm_shuffle_epi8(t, _mm_set_epi8(-1, -1, -1, -1, -1, -1, 9, 8, 7, 6, 1, 0, 3, 2, 5, 4));
-	in1 = _mm_shuffle_epi8(in1, _mm_set_epi8(5, 4, 1, 0, 15, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1));
-	in1 = _mm_or_si128(in1, t);
-	t = _mm_alignr_epi8(r6, r1, 2);
-	in2 = _mm_blend_epi16(r4, r2, 96);
-	in2 = _mm_blend_epi16(in2, t, 1 + 128);
-	in2 = _mm_shuffle_epi8(in2, _mm_set_epi8(9, 8, 7, 6, 15, 14, 3, 2, 5, 4, 11, 10, 13, 12, 1, 0));
-	t = _mm_blend_epi16(r1, r3, 7);
-	t = _mm_blend_epi16(t, r2, 128);
-	in3 = _mm_shuffle_epi8(t, _mm_set_epi8(3, 2, 5, 4, 11, 10, 13, 12, 9, 8, 7, 6, 1, 0, 15, 14));
-	t = _mm_blend_epi16(r4, r6, 30);
-	t = _mm_blend_epi16(t, r5, 1);
-	in4 = _mm_shuffle_epi8(t, _mm_set_epi8(1, 0, 15, 14, 9, 8, 7, 6, 3, 2, 5, 4, 11, 10, 13, 12));
-	t = _mm_alignr_epi8(r6, r1, 14);
-	in5 = _mm_blend_epi16(r3, r5, 6);
-	in5 = _mm_blend_epi16(in5, t, 1 + 128);
-	in5 = _mm_shuffle_epi8(in5, _mm_set_epi8(15, 14, 3, 2, 5, 4, 11, 10, 13, 12, 1, 0, 9, 8, 7, 6));
-	in6 = _mm_blend_epi16(r5, r3, 128);
-	t = _mm_blend_epi16(r6, r7, 1);
-	t = _mm_shuffle_epi8(t, _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1, 0, 15, 14, 11, 10));
-	in6 = _mm_shuffle_epi8(in6, _mm_set_epi8(11, 10, 13, 12, 15, 14, 9, 8, 7, 6, -1, -1, -1, -1, -1, -1));
-	r5 = _mm_srli_si128(r5, 6);
-	in6 = _mm_or_si128(in6, t);
-	in7 = _mm_shuffle_epi8(r7, _mm_set_epi8(15, 14, 11, 10, 13, 12, -1, -1, 9, 8, 7, 6, 3, 2, 5, 4));
-	in7 = _mm_blend_epi16(in7, r5, 0x10);
-
-	*out0 = in0;
-	*out1 = in1;
-	*out2 = in2;
-	*out3 = in3;
-	*out4 = in4;
-	*out5 = in5;
-	*out6 = in6;
-	*out7 = in7;
+	const int16x8_t vadd = vdupq_n_s16(addVal);
+#define VMX_LOAD8(i) int16x8_t x##i = vqaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(src + (i) * stride))), vadd)
+	VMX_LOAD8(0); VMX_LOAD8(1); VMX_LOAD8(2); VMX_LOAD8(3); VMX_LOAD8(4); VMX_LOAD8(5); VMX_LOAD8(6); VMX_LOAD8(7);
+#undef VMX_LOAD8
+	int16x8_t o[8];
+	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL, SHIFT_FRW_ROW, RND_FRW_ROW>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
+	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
-
 
 //16-Bit Forward DCT8x8 + Quantize + ZigZag. Source is 16-bit unsigned values
 void VMX_FDCT_8X8_QUANT_ZIG_128_16(const BYTE* src, int stride, unsigned short* matrix, short addVal, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7) {
-
-	// Load input
-	__m128i in0 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in1 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in2 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in3 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in4 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in5 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in6 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-	__m128i in7 = _mm_loadu_si128((__m128i*) & src[0]);
-	src += stride;
-
+	const int16x8_t vadd = vdupq_n_s16(addVal);
 	//Shift down by 6 bits, as actual DCT range is between -512 and +512
-	in0 = _mm_srli_epi16(in0, 6);
-	in1 = _mm_srli_epi16(in1, 6);
-	in2 = _mm_srli_epi16(in2, 6);
-	in3 = _mm_srli_epi16(in3, 6);
-	in4 = _mm_srli_epi16(in4, 6);
-	in5 = _mm_srli_epi16(in5, 6);
-	in6 = _mm_srli_epi16(in6, 6);
-	in7 = _mm_srli_epi16(in7, 6);
-
-	__m128i vadd = _mm_set1_epi16(addVal);
-	in0 = _mm_adds_epi16(in0, vadd);
-	in1 = _mm_adds_epi16(in1, vadd);
-	in2 = _mm_adds_epi16(in2, vadd);
-	in3 = _mm_adds_epi16(in3, vadd);
-	in4 = _mm_adds_epi16(in4, vadd);
-	in5 = _mm_adds_epi16(in5, vadd);
-	in6 = _mm_adds_epi16(in6, vadd);
-	in7 = _mm_adds_epi16(in7, vadd);
-
-	// Load input data
-	__m128i xmm0 = in0;
-	__m128i xmm2 = in2;
-	__m128i xmm3 = xmm0;
-	__m128i xmm4 = xmm2;
-	__m128i xmm7 = in7;
-	__m128i xmm5 = in5;
-
-	// First stage
-	xmm0 = _mm_subs_epi16(xmm0, xmm7);
-	xmm7 = _mm_adds_epi16(xmm7, xmm3);
-	xmm2 = _mm_subs_epi16(xmm2, xmm5);
-	xmm5 = _mm_adds_epi16(xmm5, xmm4);
-
-	xmm3 = in3;
-	xmm4 = in4;
-	__m128i xmm1 = xmm3;
-	xmm3 = _mm_subs_epi16(xmm3, xmm4);
-	xmm4 = _mm_adds_epi16(xmm4, xmm1);
-
-	__m128i xmm6 = in6;
-	xmm1 = in1;
-	__m128i tmp = xmm1;
-	xmm1 = _mm_subs_epi16(xmm1, xmm6);
-	xmm6 = _mm_adds_epi16(xmm6, tmp);
-
-	// Second stage
-	__m128i tm03 = _mm_subs_epi16(xmm7, xmm4);
-	__m128i tm12 = _mm_subs_epi16(xmm6, xmm5);
-	xmm4 = _mm_adds_epi16(xmm4, xmm4);
-	xmm5 = _mm_adds_epi16(xmm5, xmm5);
-
-	__m128i tp03 = _mm_adds_epi16(xmm4, tm03);
-	__m128i tp12 = _mm_adds_epi16(xmm5, tm12);
-
-	// Shift operations
-	xmm2 = _mm_slli_epi16(xmm2, SHIFT_FRW_COL10 + 1);
-	xmm1 = _mm_slli_epi16(xmm1, SHIFT_FRW_COL10 + 1);
-	tp03 = _mm_slli_epi16(tp03, SHIFT_FRW_COL10);
-	tp12 = _mm_slli_epi16(tp12, SHIFT_FRW_COL10);
-	tm03 = _mm_slli_epi16(tm03, SHIFT_FRW_COL10);
-	tm12 = _mm_slli_epi16(tm12, SHIFT_FRW_COL10);
-	xmm3 = _mm_slli_epi16(xmm3, SHIFT_FRW_COL10);
-	xmm0 = _mm_slli_epi16(xmm0, SHIFT_FRW_COL10);
-
-	// Output calculations
-	in4 = _mm_subs_epi16(tp03, tp12);
-	__m128i diff = _mm_subs_epi16(xmm1, xmm2);
-	tp12 = _mm_adds_epi16(tp12, tp12);
-	xmm2 = _mm_adds_epi16(xmm2, xmm2);
-	in0 = _mm_adds_epi16(tp12, in4);
-
-	__m128i sum = _mm_adds_epi16(xmm2, diff);
-
-	// Tan2
-	__m128i tan2v = _mm_set1_epi16(FDCT_TAN2);
-	__m128i tmp1 = _mm_mulhi_epi16(tan2v, tm03);
-	in6 = _mm_subs_epi16(tmp1, tm12);
-	__m128i tmp2 = _mm_mulhi_epi16(tan2v, tm12);
-	in2 = _mm_adds_epi16(tmp2, tm03);
-
-	// Sqrt2
-	__m128i sqrt2v = _mm_set1_epi16(FDCT_SQRT2);
-	__m128i rounder = _mm_set1_epi16(FDCT_ROUND1);
-
-	__m128i tp65 = _mm_mulhi_epi16(sum, sqrt2v);
-	in2 = _mm_or_si128(in2, rounder);
-	in6 = _mm_or_si128(in6, rounder);
-	__m128i tm65 = _mm_mulhi_epi16(diff, sqrt2v);
-	tp65 = _mm_or_si128(tp65, rounder);
-
-	// Final calculations
-	__m128i tm465 = _mm_subs_epi16(xmm3, tm65);
-	__m128i tm765 = _mm_subs_epi16(xmm0, tp65);
-	__m128i tp765 = _mm_adds_epi16(tp65, xmm0);
-	__m128i tp465 = _mm_adds_epi16(tm65, xmm3);
-
-	__m128i tan3v = _mm_set1_epi16(FDCT_TAN3);
-	__m128i tan1v = _mm_set1_epi16(FDCT_TAN1);
-
-	__m128i tmp3 = _mm_mulhi_epi16(tm465, tan3v);
-	__m128i tmp4 = _mm_mulhi_epi16(tp465, tan1v);
-	tmp3 = _mm_adds_epi16(tmp3, tm465);
-
-	__m128i tmp5 = _mm_mulhi_epi16(tm765, tan3v);
-	tmp5 = _mm_adds_epi16(tmp5, tm765);
-	__m128i tmp6 = _mm_mulhi_epi16(tp765, tan1v);
-
-	in1 = _mm_adds_epi16(tmp4, tp765);
-	in3 = _mm_subs_epi16(tm765, tmp3);
-	in5 = _mm_adds_epi16(tm465, tmp5);
-	in7 = _mm_subs_epi16(tmp6, tp465);
-
-	__m128i round = _mm_set1_epi32(RND_FRW_ROW10);
-	/////////////////////
-	//ROW 0
-	/////////////////////
-	xmm0 = in0;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	__m128i temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[8]));
-	__m128i temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[16]));
-	__m128i temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[24]));
-	__m128i temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in0 = xmm0;
-
-	/////////////////////
-	//ROW 1
-	/////////////////////
-	xmm0 = in1;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in1 = xmm0;
-
-	/////////////////////
-	//ROW 2
-	/////////////////////
-	xmm0 = in2;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in2 = xmm0;
-
-	/////////////////////
-	//ROW 3
-	/////////////////////
-	xmm0 = in3;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in3 = xmm0;
-
-	/////////////////////
-	//ROW 4
-	/////////////////////
-	xmm0 = in4;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab1_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab1_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in4 = xmm0;
-
-	/////////////////////
-	//ROW 5
-	/////////////////////
-	xmm0 = in5;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab4_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab4_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in5 = xmm0;
-
-	/////////////////////
-	//ROW 6
-	/////////////////////
-	xmm0 = in6;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab3_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab3_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in6 = xmm0;
-
-	/////////////////////
-	//ROW 7
-	/////////////////////
-	xmm0 = in7;
-	xmm1 = _mm_shufflehi_epi16(xmm0, 0b00011011);
-	xmm0 = _mm_shuffle_epi32(xmm0, 0b01000100);
-	xmm1 = _mm_shuffle_epi32(xmm1, 0b11101110);
-
-	xmm2 = xmm0;
-	xmm0 = _mm_adds_epi16(xmm0, xmm1);
-	xmm2 = _mm_subs_epi16(xmm2, xmm1);
-
-	xmm0 = _mm_unpacklo_epi32(xmm0, xmm2);
-	xmm2 = _mm_shuffle_epi32(xmm0, 0b01001110);
-
-	temp1 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[8]));
-	temp2 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[16]));
-	temp3 = _mm_madd_epi16(xmm2, *((__m128i*) & ftab2_128[24]));
-	temp4 = _mm_madd_epi16(xmm0, *((__m128i*) & ftab2_128[0]));
-
-	xmm0 = _mm_add_epi32(temp4, temp1);
-	xmm2 = _mm_add_epi32(temp3, temp2);
-
-	xmm0 = _mm_add_epi32(xmm0, round);
-	xmm2 = _mm_add_epi32(xmm2, round);
-
-	xmm0 = _mm_srai_epi32(xmm0, SHIFT_FRW_ROW10);
-	xmm2 = _mm_srai_epi32(xmm2, SHIFT_FRW_ROW10);
-
-	xmm0 = _mm_packs_epi32(xmm0, xmm2);
-
-	in7 = xmm0;
-
-	//===================
-	//BEGIN QUANTIZATION. We eliminate the 4 shift back and forth by doing DCT and QUANTIZE together! 
-	// This also improves the quality slightly due to less rounding errors...
-	//===================
-
-	//abs source
-	__m128i b0 = _mm_abs_epi16(in0);
-	__m128i b1 = _mm_abs_epi16(in1);
-	__m128i b2 = _mm_abs_epi16(in2);
-	__m128i b3 = _mm_abs_epi16(in3);
-	__m128i b4 = _mm_abs_epi16(in4);
-	__m128i b5 = _mm_abs_epi16(in5);
-	__m128i b6 = _mm_abs_epi16(in6);
-	__m128i b7 = _mm_abs_epi16(in7);
-
-	//////shift 4 bits
-	//b0 = _mm_slli_epi16(b0, 4);
-	//b1 = _mm_slli_epi16(b1, 4);
-	//b2 = _mm_slli_epi16(b2, 4);
-	//b3 = _mm_slli_epi16(b3, 4);
-	//b4 = _mm_slli_epi16(b4, 4);
-	//b5 = _mm_slli_epi16(b5, 4);
-	//b6 = _mm_slli_epi16(b6, 4);
-	//b7 = _mm_slli_epi16(b7, 4);
-
-	//load correction
-	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
-	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
-	__m128i c2 = _mm_load_si128((__m128i*) & matrix[16]);
-	__m128i c3 = _mm_load_si128((__m128i*) & matrix[24]);
-	__m128i c4 = _mm_load_si128((__m128i*) & matrix[32]);
-	__m128i c5 = _mm_load_si128((__m128i*) & matrix[40]);
-	__m128i c6 = _mm_load_si128((__m128i*) & matrix[48]);
-	__m128i c7 = _mm_load_si128((__m128i*) & matrix[56]);
-
-	//add correction
-	b0 = _mm_add_epi16(b0, c0);
-	b1 = _mm_add_epi16(b1, c1);
-	b2 = _mm_add_epi16(b2, c2);
-	b3 = _mm_add_epi16(b3, c3);
-	b4 = _mm_add_epi16(b4, c4);
-	b5 = _mm_add_epi16(b5, c5);
-	b6 = _mm_add_epi16(b6, c6);
-	b7 = _mm_add_epi16(b7, c7);
-
-	//load reciprocal
-	c0 = _mm_load_si128((__m128i*) & matrix[64]);
-	c1 = _mm_load_si128((__m128i*) & matrix[72]);
-	c2 = _mm_load_si128((__m128i*) & matrix[80]);
-	c3 = _mm_load_si128((__m128i*) & matrix[88]);
-	c4 = _mm_load_si128((__m128i*) & matrix[96]);
-	c5 = _mm_load_si128((__m128i*) & matrix[104]);
-	c6 = _mm_load_si128((__m128i*) & matrix[112]);
-	c7 = _mm_load_si128((__m128i*) & matrix[120]);
-
-	//multiply reciprocal
-	b0 = _mm_mulhi_epu16(b0, c0);
-	b1 = _mm_mulhi_epu16(b1, c1);
-	b2 = _mm_mulhi_epu16(b2, c2);
-	b3 = _mm_mulhi_epu16(b3, c3);
-	b4 = _mm_mulhi_epu16(b4, c4);
-	b5 = _mm_mulhi_epu16(b5, c5);
-	b6 = _mm_mulhi_epu16(b6, c6);
-	b7 = _mm_mulhi_epu16(b7, c7);
-
-	//load scale
-	c0 = _mm_load_si128((__m128i*) & matrix[128]);
-	c1 = _mm_load_si128((__m128i*) & matrix[136]);
-	c2 = _mm_load_si128((__m128i*) & matrix[144]);
-	c3 = _mm_load_si128((__m128i*) & matrix[152]);
-	c4 = _mm_load_si128((__m128i*) & matrix[160]);
-	c5 = _mm_load_si128((__m128i*) & matrix[168]);
-	c6 = _mm_load_si128((__m128i*) & matrix[176]);
-	c7 = _mm_load_si128((__m128i*) & matrix[184]);
-
-	//multiply scale
-	b0 = _mm_mulhi_epu16(b0, c0);
-	b1 = _mm_mulhi_epu16(b1, c1);
-	b2 = _mm_mulhi_epu16(b2, c2);
-	b3 = _mm_mulhi_epu16(b3, c3);
-	b4 = _mm_mulhi_epu16(b4, c4);
-	b5 = _mm_mulhi_epu16(b5, c5);
-	b6 = _mm_mulhi_epu16(b6, c6);
-	b7 = _mm_mulhi_epu16(b7, c7);
-
-	//sign
-	in0 = _mm_sign_epi16(b0, in0);
-	in1 = _mm_sign_epi16(b1, in1);
-	in2 = _mm_sign_epi16(b2, in2);
-	in3 = _mm_sign_epi16(b3, in3);
-	in4 = _mm_sign_epi16(b4, in4);
-	in5 = _mm_sign_epi16(b5, in5);
-	in6 = _mm_sign_epi16(b6, in6);
-	in7 = _mm_sign_epi16(b7, in7);
-
-	//===================
-	//BEGIN ZIG ZAG. ~38 instructions. Probably not optimal, but sure beats using a loop!
-	//===================
-
-	__m128i r0 = _mm_unpacklo_epi16(in0, in1); 	//0	8	1	9	2	10	3	11
-	__m128i r1 = _mm_unpackhi_epi16(in0, in1); 	//4	12	5	13	6	14	7	15
-	__m128i r2 = _mm_unpacklo_epi16(in2, in3); 	// 16	24	17	25	18	26	19	27
-	__m128i r3 = _mm_unpackhi_epi16(in2, in3); 	//20	28	21	29	22	30	23	31
-	__m128i r4 = _mm_unpacklo_epi16(in4, in5); 	//32	40	33	41	34	42	35	43
-	__m128i r5 = _mm_unpackhi_epi16(in4, in5); 	//36	44	37	45	38	46	39	47
-	__m128i r6 = _mm_unpacklo_epi16(in6, in7); 	//48	56	49	57	50	58	51	59
-	__m128i r7 = _mm_unpackhi_epi16(in6, in7); 	//52	60	53	61	54	62	55	63		
-
-	in0 = _mm_shuffle_epi8(r0, _mm_set_epi8(11, 10, 13, 12, 9, 8, 7, 6, -1, -1, 3, 2, 5, 4, 1, 0));
-	in2 = _mm_slli_si128(in2, 6);
-	in0 = _mm_blend_epi16(in0, in2, 0x8);
-	__m128i t = _mm_blend_epi16(r2, r4, 1);
-	in1 = _mm_blend_epi16(r0, r1, 5);
-	t = _mm_shuffle_epi8(t, _mm_set_epi8(-1, -1, -1, -1, -1, -1, 9, 8, 7, 6, 1, 0, 3, 2, 5, 4));
-	in1 = _mm_shuffle_epi8(in1, _mm_set_epi8(5, 4, 1, 0, 15, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1));
-	in1 = _mm_or_si128(in1, t);
-	t = _mm_alignr_epi8(r6, r1, 2);
-	in2 = _mm_blend_epi16(r4, r2, 96);
-	in2 = _mm_blend_epi16(in2, t, 1 + 128);
-	in2 = _mm_shuffle_epi8(in2, _mm_set_epi8(9, 8, 7, 6, 15, 14, 3, 2, 5, 4, 11, 10, 13, 12, 1, 0));
-	t = _mm_blend_epi16(r1, r3, 7);
-	t = _mm_blend_epi16(t, r2, 128);
-	in3 = _mm_shuffle_epi8(t, _mm_set_epi8(3, 2, 5, 4, 11, 10, 13, 12, 9, 8, 7, 6, 1, 0, 15, 14));
-	t = _mm_blend_epi16(r4, r6, 30);
-	t = _mm_blend_epi16(t, r5, 1);
-	in4 = _mm_shuffle_epi8(t, _mm_set_epi8(1, 0, 15, 14, 9, 8, 7, 6, 3, 2, 5, 4, 11, 10, 13, 12));
-	t = _mm_alignr_epi8(r6, r1, 14);
-	in5 = _mm_blend_epi16(r3, r5, 6);
-	in5 = _mm_blend_epi16(in5, t, 1 + 128);
-	in5 = _mm_shuffle_epi8(in5, _mm_set_epi8(15, 14, 3, 2, 5, 4, 11, 10, 13, 12, 1, 0, 9, 8, 7, 6));
-	in6 = _mm_blend_epi16(r5, r3, 128);
-	t = _mm_blend_epi16(r6, r7, 1);
-	t = _mm_shuffle_epi8(t, _mm_set_epi8(-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 1, 0, 15, 14, 11, 10));
-	in6 = _mm_shuffle_epi8(in6, _mm_set_epi8(11, 10, 13, 12, 15, 14, 9, 8, 7, 6, -1, -1, -1, -1, -1, -1));
-	r5 = _mm_srli_si128(r5, 6);
-	in6 = _mm_or_si128(in6, t);
-	in7 = _mm_shuffle_epi8(r7, _mm_set_epi8(15, 14, 11, 10, 13, 12, -1, -1, 9, 8, 7, 6, 3, 2, 5, 4));
-	in7 = _mm_blend_epi16(in7, r5, 0x10);
-
-	*out0 = in0;
-	*out1 = in1;
-	*out2 = in2;
-	*out3 = in3;
-	*out4 = in4;
-	*out5 = in5;
-	*out6 = in6;
-	*out7 = in7;
+#define VMX_LOAD16(i) int16x8_t x##i = vqaddq_s16(vreinterpretq_s16_u16(vshrq_n_u16(vld1q_u16((const uint16_t*)(src + (i) * stride)), 6)), vadd)
+	VMX_LOAD16(0); VMX_LOAD16(1); VMX_LOAD16(2); VMX_LOAD16(3); VMX_LOAD16(4); VMX_LOAD16(5); VMX_LOAD16(6); VMX_LOAD16(7);
+#undef VMX_LOAD16
+	int16x8_t o[8];
+	VMX_FDCT_8X8_QUANT_ZIG_NEON<SHIFT_FRW_COL10, SHIFT_FRW_ROW10, RND_FRW_ROW10>(x0, x1, x2, x3, x4, x5, x6, x7, matrix, o);
+	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
 }
 
-void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
+// Nonzero-coefficient bitmap of one zigzagged block, DC bit cleared.
+static inline uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int16x8_t a3,
+	int16x8_t a4, int16x8_t a5, int16x8_t a6, int16x8_t a7)
+{
+	const uint8x16_t w = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+#define VMX_NZ(a, b) vandq_u8(vuzp1q_u8(vreinterpretq_u8_u16(vtstq_s16(a, a)), vreinterpretq_u8_u16(vtstq_s16(b, b))), w)
+	uint8x16_t lo = vpaddq_u8(VMX_NZ(a0, a1), VMX_NZ(a2, a3));
+	uint8x16_t hi = vpaddq_u8(VMX_NZ(a4, a5), VMX_NZ(a6, a7));
+#undef VMX_NZ
+	uint8x16_t v = vpaddq_u8(lo, hi);
+	v = vpaddq_u8(v, v);
+	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
+}
+
+static inline uint64_t VMX_BitReverse64(uint64_t v)
+{
+#if defined(__clang__)
+	return __builtin_bitreverse64(v);
+#else
+	return VMX_BUFFERSWAP(vget_lane_u64(vreinterpret_u64_u8(vrbit_u8(vcreate_u8(v))), 0));
+#endif
+}
+
+// One (zero run, value) pair in a single write.
+#define EncodeRunValue(data, v) { \
+	zeroLut = GolombZeroCodeLut[nz]; \
+	const uint32_t vv = (uint16_t)(v); \
+	const int vlen = 63 - 2 * (int)__lzcnt(vv); \
+	data.BitsLeft -= zeroLut.length + vlen; \
+	data.Temp |= (((buffer_t)zeroLut.value << vlen) | vv) << (data.BitsLeft & 63); \
+}
+
+// Flush whole bytes after every symbol. This has no branch to mispredict (EmitBits32 does, on busy
+// content) and the bytes written are the same.
+#define EmitBitsAC EmitBitsMax
+
+// Column pass for 4:2:0 chroma whose rows are each repeated twice: [a,a,b,b,c,c,d,d].
+// Same results as the generic 8-bit column pass, which cannot saturate for inputs 0..255.
+static inline void VMX_FdctColDup(const BYTE* src, int stride, int16x8_t r[8])
+{
+	uint8x8_t a = vld1_u8(src), b = vld1_u8(src + stride), c = vld1_u8(src + 2 * stride), d = vld1_u8(src + 3 * stride);
+	const int16x8_t one = vdupq_n_s16(1);
+	int16x8_t e = vreinterpretq_s16_u16(vaddl_u8(a, d)), f = vreinterpretq_s16_u16(vaddl_u8(b, c));
+	int16x8_t x = vreinterpretq_s16_u16(vsubl_u8(a, d)), y = vreinterpretq_s16_u16(vsubl_u8(b, c));
+	int16x8_t m = vshlq_n_s16(vsubq_s16(e, f), 3);
+	int16x8_t t = vqdmulhq_n_s16(m, (int16_t)FDCT_TAN2 / 2);
+	r[0] = vshlq_n_s16(vaddq_s16(e, f), 4);
+	r[2] = vorrq_s16(vaddq_s16(t, m), one);
+	r[4] = vdupq_n_s16(0);
+	r[6] = vorrq_s16(vsubq_s16(t, m), one);
+	int16x8_t p = vorrq_s16(vqdmulhq_n_s16(vshlq_n_s16(vaddq_s16(x, y), 4), (int16_t)FDCT_SQRT2 / 2), one);
+	int16x8_t q = vqdmulhq_n_s16(vshlq_n_s16(vsubq_s16(x, y), 4), (int16_t)FDCT_SQRT2 / 2);
+	x = vshlq_n_s16(x, 3);
+	y = vshlq_n_s16(y, 3);
+	int16x8_t h = vsubq_s16(y, q), k = vsubq_s16(x, p), u = vaddq_s16(x, p), v = vaddq_s16(y, q);
+	r[1] = vaddq_s16(vqdmulhq_n_s16(v, (int16_t)FDCT_TAN1 / 2), u);
+	r[3] = vsubq_s16(k, vaddq_s16(vqdmulhq_n_s16(h, (int16_t)FDCT_TAN3 / 2), h));
+	r[5] = vaddq_s16(h, vaddq_s16(vqdmulhq_n_s16(k, (int16_t)FDCT_TAN3 / 2), k));
+	r[7] = vsubq_s16(vqdmulhq_n_s16(u, (int16_t)FDCT_TAN1 / 2), v);
+}
+
+static void VMX_FdctDup(const BYTE* src, int stride, const unsigned short* matrix, __m128i* out0, __m128i* out1, __m128i* out2, __m128i* out3, __m128i* out4, __m128i* out5, __m128i* out6, __m128i* out7)
+{
+	int16x8_t r[8], o[8];
+	VMX_FdctColDup(src, stride, r);
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], matrix, o);
+	VMX_StoreFdctOut(o, out0, out1, out2, out3, out4, out5, out6, out7);
+}
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VMX_PREFETCH(p) __prefetch(p)
+#else
+#define VMX_PREFETCH(p) __builtin_prefetch(p)
+#endif
+
+// The encode loops read 8 rows at once, more streams than a little core follows on its own, and an
+// in-order core stops at the first miss. Ask for the next cache line of every row ahead of its use.
+template <int Rows>
+static VMX_FORCEINLINE void VMX_PrefetchRows(const BYTE* src, int stride)
+{
+	for (int i = 0; i < Rows; i++) VMX_PREFETCH(src + i * stride + 64);
+}
+
+// Flat blocks (one sample value in all 64 positions) are common in graphics and in opaque alpha. The
+// quantizer matrix and addVal are fixed within one call of an encode loop, so the transform of a flat
+// block depends only on its value. The loops keep the DC of the last flat block that had no AC
+// coefficients, and write a block with the same value without transforming it. The first samples reject
+// nearly every block of natural content. Returns the sample value of a flat block, or -1.
+template <int Rows>
+static VMX_FORCEINLINE int VMX_FlatBlockKey8(const BYTE* src, int stride)
+{
+	uint64_t first;
+	memcpy(&first, src, 8);
+	if (first != (first & 0xFF) * 0x0101010101010101ULL) return -1;
+	uint64_t diff = 0;
+	for (int i = 1; i < Rows; i++)
+	{
+		uint64_t r;
+		memcpy(&r, src + i * stride, 8);
+		diff |= r ^ first;
+	}
+	return diff ? -1 : (int)(first & 0xFF);
+}
+
+// Same for a 16-bit block (8 samples of 2 bytes per row).
+static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
+{
+	uint64_t first;
+	memcpy(&first, src, 8);
+	if (first != (first & 0xFFFF) * 0x0001000100010001ULL) return -1;
+	uint64_t diff = 0;
+	for (int i = 0; i < 8; i++)
+	{
+		uint64_t a, b;
+		memcpy(&a, src + i * stride, 8);
+		memcpy(&b, src + i * stride + 8, 8);
+		diff |= (a ^ first) | (b ^ first);
+	}
+	return diff ? -1 : (int)(first & 0xFFFF);
+}
+
+template <bool DupRows>
+static void VMX_EncodePlane8(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
 
@@ -1247,8 +474,6 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	VMX_SLICE_DATA dataAC = s->AC;
 	short* TempBlock = s->TempBlock;
 
-	__m128i zo = _mm_setzero_si128();
-
 	int dcshift = instance->DCShift;
 	int dcround = 0;
 	if (dcshift) dcround = 1 << (dcshift - 1);
@@ -1262,35 +487,34 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	short* end;
 
 	GolombZeroCodeLookup zeroLut;
+	int flatKey = -1;
+	short flatDc = 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 8)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			if ((x & 63) == 0) VMX_PrefetchRows<DupRows ? 4 : 8>(src, stride);
+			const int key = VMX_FlatBlockKey8<DupRows ? 4 : 8>(src, stride);
 			src += 8;
+			if (key >= 0 && key == flatKey)
+			{
+				EncodeDC(dataDC, (flatDc - dcPred));
+				EmitBits32(dataDC);
+				dcPred = flatDc;
+				numZeros += 64;
+				continue;
+			}
+			if (DupRows) VMX_FdctDup(src - 8, stride, matrix, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			else VMX_FDCT_8X8_QUANT_ZIG_128(src - 8, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 
 			dc = _mm_extract_epi16(a0, 0);
 			dc += dcround;
 			dc >>= dcshift;
 
-			__m128i b0, b2, b4, b6;
-			b0 = _mm_packs_epi16(a0, a1);
-			b2 = _mm_packs_epi16(a2, a3);
-			b4 = _mm_packs_epi16(a4, a5);
-			b6 = _mm_packs_epi16(a6, a7);
-
-			b0 = _mm_cmpeq_epi8(b0, zo);
-			b2 = _mm_cmpeq_epi8(b2, zo);
-			b4 = _mm_cmpeq_epi8(b4, zo);
-			b6 = _mm_cmpeq_epi8(b6, zo);
-
-			mIndex = (uint64_t)(_mm_movemask_epi8(b0) | 1); //clear first bit always
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b2)) << 16;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b4)) << 32;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b6)) << 48;
-			mIndex = ~mIndex;
+			mIndex = VMX_AcMask(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
+				vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
@@ -1298,6 +522,11 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 
 			if (mIndex == 0)
 			{
+				if (key >= 0)
+				{
+					flatKey = key;
+					flatDc = dc;
+				}
 				numZeros += 64;
 				continue;
 			}
@@ -1327,41 +556,30 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 			pos = TempBlock;
 			end = pos + 64;
 
-			if (mIndex)
+			// Walk the bitmap from the top so each run is a single clz.
+			mIndex = VMX_BitReverse64(mIndex);
+			nz = __lzcnt64(mIndex);
+			numZeros += nz;
+			EncodeZeros(dataAC);
+			EmitBitsAC(dataAC);
+			EncodeValue(dataAC, pos[0]);
+			pos++;
+			mIndex <<= nz;
+			mIndex <<= 1;
+			EmitBitsAC(dataAC);
+			while (mIndex)
 			{
-				nz = _tzcnt_u64(mIndex);
-				numZeros += nz;
-				EncodeZeros(dataAC);
-				EmitBits32(dataAC);
-				EncodeValue(dataAC, pos[0]);
+				nz = __lzcnt64(mIndex);
+				pos += nz;
+				EncodeRunValue(dataAC, pos[0]);
 				pos++;
-				mIndex >>= nz;
-				mIndex >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-				EmitBits32(dataAC);
-
-				while (1)
-				{
-					if (mIndex)
-					{
-						nz = _tzcnt_u64(mIndex);
-						EncodeZerosSmall(dataAC);
-						EncodeValue(dataAC, pos[0]);
-						pos++;
-						mIndex >>= nz + 1;
-						EmitBits32(dataAC);
-					}
-					else {
-						numZeros = end - pos;
-						break;
-					}
-				}
+				mIndex <<= nz + 1;
+				EmitBitsAC(dataAC);
 			}
-			else {
-				numZeros += end - pos;
-			}
+			numZeros = end - pos;
 
 		}
-		src += (7 * stride);
+		src += ((DupRows ? 3 : 7) * stride);
 	}
 	EncodeZeros(dataAC);
 	EmitBits32(dataAC);
@@ -1369,6 +587,37 @@ void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	FlushRemainingBits(dataDC);
 	s->DC = dataDC;
 	s->AC = dataAC;
+}
+
+void VMX_EncodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
+{
+	VMX_EncodePlane8<false>(instance, pPlane, s);
+}
+
+// Chroma of one full progressive NV12/NV21 slice. Each source row is stored once and the column
+// pass accounts for the vertical repeat, so the doubled rows are never written or read back.
+int VMX_EncodeSliceChromaFromNV12(VMX_INSTANCE* instance, VMX_SLICE_SET* s, const BYTE* srcUV, int srcStrideUV, bool swapUV)
+{
+	VMX_PLANE& u = instance->Planes[1];
+	VMX_PLANE& v = instance->Planes[2];
+	if (s->PixelSize.height != VMX_SLICE_HEIGHT || (s->PixelSize.width & 15)) return 0;
+	BYTE* d0 = swapUV ? v.Data + s->Offset[2] : u.Data + s->Offset[1];
+	BYTE* d1 = swapUV ? u.Data + s->Offset[1] : v.Data + s->Offset[2];
+	const int s0 = swapUV ? v.Stride : u.Stride, s1 = swapUV ? u.Stride : v.Stride;
+	const int cw = s->PixelSize.width >> 1;
+	for (int y = 0; y < VMX_SLICE_HEIGHT / 2; y++)
+	{
+		for (int x = 0; x < cw; x += 8)
+		{
+			uint8x8x2_t p = vld2_u8(srcUV + x * 2);
+			vst1_u8(d0 + x, p.val[0]);
+			vst1_u8(d1 + x, p.val[1]);
+		}
+		srcUV += srcStrideUV; d0 += s0; d1 += s1;
+	}
+	VMX_EncodePlane8<true>(instance, &u, s);
+	VMX_EncodePlane8<true>(instance, &v, s);
+	return 1;
 }
 
 void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -1391,8 +640,6 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	VMX_SLICE_DATA dataAC = s->AC;
 	short* TempBlock = s->TempBlock;
 
-	__m128i zo = _mm_setzero_si128();
-
 	int dcshift = instance->DCShift;
 	int dcround = 0;
 	if (dcshift) dcround = 1 << (dcshift - 1);
@@ -1406,35 +653,33 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	short* end;
 
 	GolombZeroCodeLookup zeroLut;
+	int flatKey = -1;
+	short flatDc = 0;
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
 			__m128i a0, a1, a2, a3, a4, a5, a6, a7;
-			VMX_FDCT_8X8_QUANT_ZIG_128_16(src, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
+			if ((x & 63) == 0) VMX_PrefetchRows<8>(src, stride);
+			const int key = VMX_FlatBlockKey16(src, stride);
 			src += 16;
+			if (key >= 0 && key == flatKey)
+			{
+				EncodeDC(dataDC, (flatDc - dcPred));
+				EmitBits32(dataDC);
+				dcPred = flatDc;
+				numZeros += 64;
+				continue;
+			}
+			VMX_FDCT_8X8_QUANT_ZIG_128_16(src - 16, stride, matrix, addVal, &a0, &a1, &a2, &a3, &a4, &a5, &a6, &a7);
 
 			dc = _mm_extract_epi16(a0, 0);
 			dc += dcround;
 			dc >>= dcshift;
 
-			__m128i b0, b2, b4, b6;
-			b0 = _mm_packs_epi16(a0, a1);
-			b2 = _mm_packs_epi16(a2, a3);
-			b4 = _mm_packs_epi16(a4, a5);
-			b6 = _mm_packs_epi16(a6, a7);
-
-			b0 = _mm_cmpeq_epi8(b0, zo);
-			b2 = _mm_cmpeq_epi8(b2, zo);
-			b4 = _mm_cmpeq_epi8(b4, zo);
-			b6 = _mm_cmpeq_epi8(b6, zo);
-
-			mIndex = (uint64_t)(_mm_movemask_epi8(b0) | 1); //clear first bit always
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b2)) << 16;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b4)) << 32;
-			mIndex |= (uint64_t)(_mm_movemask_epi8(b6)) << 48;
-			mIndex = ~mIndex;
+			mIndex = VMX_AcMask(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
+				vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
 
 			EncodeDC(dataDC, (dc - dcPred));
 			EmitBits32(dataDC);
@@ -1442,6 +687,11 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 			if (mIndex == 0)
 			{
+				if (key >= 0)
+				{
+					flatKey = key;
+					flatDc = dc;
+				}
 				numZeros += 64;
 				continue;
 			}
@@ -1471,38 +721,27 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 			pos = TempBlock;
 			end = pos + 64;
 
-			if (mIndex)
+			// Walk the bitmap from the top so each run is a single clz.
+			mIndex = VMX_BitReverse64(mIndex);
+			nz = __lzcnt64(mIndex);
+			numZeros += nz;
+			EncodeZeros(dataAC);
+			EmitBitsAC(dataAC);
+			EncodeValue(dataAC, pos[0]);
+			pos++;
+			mIndex <<= nz;
+			mIndex <<= 1;
+			EmitBitsAC(dataAC);
+			while (mIndex)
 			{
-				nz = _tzcnt_u64(mIndex);
-				numZeros += nz;
-				EncodeZeros(dataAC);
-				EmitBits32(dataAC);
-				EncodeValue(dataAC, pos[0]);
+				nz = __lzcnt64(mIndex);
+				pos += nz;
+				EncodeRunValue(dataAC, pos[0]);
 				pos++;
-				mIndex >>= nz;
-				mIndex >>= 1; //NB: Separate shifts necessary, as nz could be 63 and a shift of 64 won't work as any shift outside 0-63 is masked out by CPU.
-				EmitBits32(dataAC);
-
-				while (1)
-				{
-					if (mIndex)
-					{
-						nz = _tzcnt_u64(mIndex);
-						EncodeZerosSmall(dataAC);
-						EncodeValue(dataAC, pos[0]);
-						pos++;
-						mIndex >>= nz + 1;
-						EmitBits32(dataAC);
-					}
-					else {
-						numZeros = end - pos;
-						break;
-					}
-				}
+				mIndex <<= nz + 1;
+				EmitBitsAC(dataAC);
 			}
-			else {
-				numZeros += end - pos;
-			}
+			numZeros = end - pos;
 
 		}
 		src += (7 * stride);
@@ -1515,12 +754,310 @@ void VMX_EncodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	s->AC = dataAC;
 }
 
+//===========================
+//Inverse quantize + inverse DCT8x8, native NEON
+//===========================
+//
+// Bit-exact port of the SSE kernels in vmxcodec_x86.cpp, following the same rules as the forward
+// transform above. The inverse row tables hold the same per-row constants as kFdctRowConst:
+//   even part: e0 = n*x0 + n*x4, e1 = n*x0 - n*x4, f0 = A*x2 + B*x6, f1 = B*x2 - A*x6
+//   odd part:  o0 = c1*x1 + c3*x3 + c5*x5 + c7*x7    o1 = c3*x1 - c7*x3 - c1*x5 - c5*x7
+//              o2 = c5*x1 - c1*x3 + c7*x5 + c3*x7    o3 = c7*x1 - c5*x3 + c3*x5 - c1*x7
+// Coefficients arrive transposed (coef[column * 8 + row]), so vector c already holds column c of every
+// row and the row pass needs no transpose of its input. The entropy decoder stores through
+// kScanTransposed, which makes the inverse zigzag free.
+// tests/idct_ref_test.cpp checks this against a scalar model of the SSE code.
+alignas(64) static const uint8_t kScanTransposed[64] = {
+	0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35,
+	28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63 };
+// The first ten zigzag positions lie in the top left 4x4 corner.
+static const unsigned int kCornerCoefs = 10;
+
+static inline void VMX_TransposeMatrix(const unsigned short* matrix, unsigned short* transposed)
+{
+	int16x8_t r[8];
+	for (int i = 0; i < 8; i++) r[i] = vreinterpretq_s16_u16(vld1q_u16(matrix + i * 8));
+	VMX_Transpose8x8(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+	for (int i = 0; i < 8; i++) vst1q_u16(transposed + i * 8, vreinterpretq_u16_s16(r[i]));
+}
+
+// (x * c) >> 16 for an odd c, where vqdmulh with c / 2 is not exact.
+static inline int16x8_t VMX_MulHiOdd(int16x8_t x, int16_t c)
+{
+	return vuzp2q_s16(vreinterpretq_s16_s32(vmull_n_s16(vget_low_s16(x), c)), vreinterpretq_s16_s32(vmull_high_n_s16(x, c)));
+}
+
+// Row pass for four rows. Corner: columns 4-7 are zero.
+template <int Shift, bool Corner>
+static VMX_FORCEINLINE void VMX_IdctRows4(const int16x4_t* x, const int16x4_t* c, int16x4_t* out)
+{
+	const int32x4_t round = vdupq_n_s32(1 << (Shift - 1));
+	int32x4_t e0 = vmlal_s16(round, x[0], c[0]), e1 = e0;
+	int32x4_t f0 = vmull_s16(x[2], c[1]), f1 = vmull_s16(x[2], c[2]);
+	int32x4_t o0 = vmull_s16(x[1], c[3]), o1 = vmull_s16(x[1], c[4]);
+	int32x4_t o2 = vmull_s16(x[1], c[5]), o3 = vmull_s16(x[1], c[6]);
+	o0 = vmlal_s16(o0, x[3], c[4]);
+	o1 = vmlsl_s16(o1, x[3], c[6]);
+	o2 = vmlsl_s16(o2, x[3], c[3]);
+	o3 = vmlsl_s16(o3, x[3], c[5]);
+	if (!Corner)
+	{
+		e0 = vmlal_s16(e0, x[4], c[0]);
+		e1 = vmlsl_s16(e1, x[4], c[0]);
+		f0 = vmlal_s16(f0, x[6], c[2]);
+		f1 = vmlsl_s16(f1, x[6], c[1]);
+		o0 = vmlal_s16(vmlal_s16(o0, x[5], c[5]), x[7], c[6]);
+		o1 = vmlsl_s16(vmlsl_s16(o1, x[5], c[3]), x[7], c[5]);
+		o2 = vmlal_s16(vmlal_s16(o2, x[5], c[6]), x[7], c[4]);
+		o3 = vmlsl_s16(vmlal_s16(o3, x[5], c[4]), x[7], c[3]);
+	}
+	const int32x4_t a0 = vaddq_s32(e0, f0), a3 = vsubq_s32(e0, f0), a1 = vaddq_s32(e1, f1), a2 = vsubq_s32(e1, f1);
+	out[0] = vqshrn_n_s32(vaddq_s32(a0, o0), Shift);
+	out[7] = vqshrn_n_s32(vsubq_s32(a0, o0), Shift);
+	out[1] = vqshrn_n_s32(vaddq_s32(a1, o1), Shift);
+	out[6] = vqshrn_n_s32(vsubq_s32(a1, o1), Shift);
+	out[2] = vqshrn_n_s32(vaddq_s32(a2, o2), Shift);
+	out[5] = vqshrn_n_s32(vsubq_s32(a2, o2), Shift);
+	out[3] = vqshrn_n_s32(vaddq_s32(a3, o3), Shift);
+	out[4] = vqshrn_n_s32(vsubq_s32(a3, o3), Shift);
+}
+
+// Corner: only coefficients in the top left 4x4 corner may be nonzero.
+template <bool Is16, bool Corner>
+static VMX_FORCEINLINE void VMX_IDCT_8X8_NEON(const short* coef, const unsigned short* matrixT, BYTE* dst, int stride, short addVal)
+{
+	const int shiftRow = Is16 ? SHIFT_INV_ROW10 : SHIFT_INV_ROW, shiftCol = Is16 ? SHIFT_INV_COL10 : SHIFT_INV_COL;
+	const int16x8_t half = vdupq_n_s16(1);
+	int16x8_t r0, r1, r2, r3, r4, r5, r6, r7;
+	{
+		const int columns = Corner ? 4 : 8;
+		int16x4_t lo[8], hi[8], outLo[8], outHi[8], cLo[7], cHi[7];
+		for (int i = 0; i < columns; i++)
+		{
+			if (Corner)
+			{
+				lo[i] = vshr_n_s16(vmul_s16(vld1_s16(coef + i * 8), vreinterpret_s16_u16(vld1_u16(matrixT + i * 8))), Is16 ? 2 : 4);
+			}
+			else
+			{
+				const int16x8_t v = vshrq_n_s16(vmulq_s16(vld1q_s16(coef + i * 8), vreinterpretq_s16_u16(vld1q_u16(matrixT + i * 8))), Is16 ? 2 : 4);
+				lo[i] = vget_low_s16(v);
+				hi[i] = vget_high_s16(v);
+			}
+		}
+		for (int i = 0; i < 7; i++) { cLo[i] = vld1_s16(kFdctRowConst[i]); if (!Corner) cHi[i] = vld1_s16(kFdctRowConst[i] + 4); }
+		VMX_IdctRows4<shiftRow, Corner>(lo, cLo, outLo);
+		if (Corner)
+		{
+			const int16x8_t a0 = vcombine_s16(outLo[0], outLo[4]), a1 = vcombine_s16(outLo[1], outLo[5]);
+			const int16x8_t a2 = vcombine_s16(outLo[2], outLo[6]), a3 = vcombine_s16(outLo[3], outLo[7]);
+			const int32x4_t b0 = vreinterpretq_s32_s16(vtrn1q_s16(a0, a1)), b1 = vreinterpretq_s32_s16(vtrn2q_s16(a0, a1));
+			const int32x4_t b2 = vreinterpretq_s32_s16(vtrn1q_s16(a2, a3)), b3 = vreinterpretq_s32_s16(vtrn2q_s16(a2, a3));
+			r0 = vreinterpretq_s16_s32(vtrn1q_s32(b0, b2));
+			r1 = vreinterpretq_s16_s32(vtrn1q_s32(b1, b3));
+			r2 = vreinterpretq_s16_s32(vtrn2q_s32(b0, b2));
+			r3 = vreinterpretq_s16_s32(vtrn2q_s32(b1, b3));
+			r4 = r5 = r6 = r7 = vdupq_n_s16(0);
+		}
+		else
+		{
+			VMX_IdctRows4<shiftRow, Corner>(hi, cHi, outHi);
+			r0 = vcombine_s16(outLo[0], outHi[0]); r1 = vcombine_s16(outLo[1], outHi[1]);
+			r2 = vcombine_s16(outLo[2], outHi[2]); r3 = vcombine_s16(outLo[3], outHi[3]);
+			r4 = vcombine_s16(outLo[4], outHi[4]); r5 = vcombine_s16(outLo[5], outHi[5]);
+			r6 = vcombine_s16(outLo[6], outHi[6]); r7 = vcombine_s16(outLo[7], outHi[7]);
+			VMX_Transpose8x8(r0, r1, r2, r3, r4, r5, r6, r7);
+		}
+	}
+
+	// Column pass: tan(1), tan(2) and tan(3) - 1 are even constants, cos(4) - 1 is odd.
+	int16x8_t t35, t53, t71, t17, t26, t62, s04, d04;
+	if (Corner)
+	{
+		t35 = r3;
+		t53 = vqnegq_s16(vqaddq_s16(vqdmulhq_n_s16(r3, -21746 / 2), r3));
+		t71 = r1;
+		t17 = vqdmulhq_n_s16(r1, 13036 / 2);
+		t26 = r2;
+		t62 = vqdmulhq_n_s16(r2, 27146 / 2);
+		s04 = d04 = r0;
+	}
+	else
+	{
+		t35 = vqaddq_s16(vqaddq_s16(vqdmulhq_n_s16(r5, -21746 / 2), r5), r3);
+		t53 = vqsubq_s16(r5, vqaddq_s16(vqdmulhq_n_s16(r3, -21746 / 2), r3));
+		t71 = vqaddq_s16(vqdmulhq_n_s16(r7, 13036 / 2), r1);
+		t17 = vqsubq_s16(vqdmulhq_n_s16(r1, 13036 / 2), r7);
+		t26 = vqaddq_s16(vqdmulhq_n_s16(r6, 27146 / 2), r2);
+		t62 = vqsubq_s16(vqdmulhq_n_s16(r2, 27146 / 2), r6);
+		s04 = vqaddq_s16(r4, r0);
+		d04 = vqsubq_s16(r0, r4);
+	}
+	const int16x8_t b0 = vqaddq_s16(vqaddq_s16(t35, t71), half);
+	const int16x8_t b3 = vqaddq_s16(t17, t53);
+	const int16x8_t u = vqsubq_s16(t71, t35);
+	const int16x8_t v = vqaddq_s16(vqsubq_s16(t17, t53), half);
+	const int16x8_t p = vqaddq_s16(u, v), q = vqsubq_s16(u, v);
+	const int16x8_t b1 = vorrq_s16(vqaddq_s16(p, VMX_MulHiOdd(p, -19195)), half);
+	const int16x8_t b2 = vorrq_s16(vqaddq_s16(VMX_MulHiOdd(q, -19195), q), half);
+
+	const int16x8_t round = vdupq_n_s16(Is16 ? IRND_INV_COL10 : IRND_INV_COL), corr = vdupq_n_s16(Is16 ? IRND_INV_CORR10 : IRND_INV_CORR);
+	const int16x8_t a0 = vqaddq_s16(vqaddq_s16(s04, t26), round);
+	const int16x8_t a1 = vqaddq_s16(vqaddq_s16(d04, t62), round);
+	const int16x8_t a2 = vqaddq_s16(vqsubq_s16(d04, t62), corr);
+	const int16x8_t a3 = vqaddq_s16(vqsubq_s16(s04, t26), corr);
+	const int16x8_t rows[8] = { vqaddq_s16(b0, a0), vqaddq_s16(a1, b1), vqaddq_s16(a2, b2), vqaddq_s16(b3, a3),
+		vqsubq_s16(a3, b3), vqsubq_s16(a2, b2), vqsubq_s16(a1, b1), vqsubq_s16(a0, b0) };
+	const int16x8_t add = vdupq_n_s16(addVal);
+	for (int i = 0; i < 8; i++, dst += stride)
+	{
+		const int16x8_t x = vqaddq_s16(vshrq_n_s16(rows[i], shiftCol), add);
+		if (Is16) vst1q_s16((int16_t*)dst, vshlq_n_s16(vmaxq_s16(vminq_s16(x, vdupq_n_s16(1023)), vdupq_n_s16(0)), 6));
+		else vst1_u8(dst, vqmovun_s16(x));
+	}
+}
+
+// One block in zigzag order, for callers outside the decode loops.
+template <bool Is16>
+static void VMX_IdctZigZag(const short* src, const unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	alignas(16) short coef[64];
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
+	bool corner = true;
+	for (unsigned int i = 0; i < 64; i++)
+	{
+		coef[kScanTransposed[i]] = src[i];
+		if (src[i] && i >= kCornerCoefs) corner = false;
+	}
+	if (corner) VMX_IDCT_8X8_NEON<Is16, true>(coef, matrixT, dst, stride, addVal);
+	else VMX_IDCT_8X8_NEON<Is16, false>(coef, matrixT, dst, stride, addVal);
+}
+
+void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	VMX_IdctZigZag<false>(src, matrix, dst, stride, addVal);
+}
+
+void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal)
+{
+	VMX_IdctZigZag<true>(src, matrix, dst, stride, addVal);
+}
+
+//===========================
+//Bit reader for the decode loops
+//===========================
+//
+// The unread bits sit at the top of Bits. Refill is branchless and leaves at least 56 valid bits, which
+// covers four lookups or any single escape code. Same scheme as the AVX2 decoder.
+struct VMX_BitReader
+{
+	const BYTE* Pos;	//next byte to load
+	uint64_t Bits;
+	uint32_t Left;		//valid bits in Bits, at most 63 after a refill
+
+	VMX_FORCEINLINE explicit VMX_BitReader(const VMX_SLICE_DATA& d)
+	{
+		const uint32_t consumed = (uint32_t)(VMX_BITSSIZE - d.BitsLeft);
+		Pos = d.StreamPos + (consumed >> 3);
+		Bits = 0;
+		Left = 0;
+		Refill();
+		Skip(consumed & 7U);
+	}
+	VMX_FORCEINLINE void Refill()
+	{
+		uint64_t next;
+		memcpy(&next, Pos, sizeof(next));
+		Bits |= VMX_BUFFERSWAP(next) >> Left;
+		Pos += (63U - Left) >> 3;
+		Left |= 56U;
+	}
+	VMX_FORCEINLINE void Skip(uint32_t n)
+	{
+		Bits <<= n;
+		Left -= n;
+	}
+	// Exp-Golomb payload after its marker bits: bc zeros, then bc + 2 bits. Valid codes have bc <= 16; the
+	// limit keeps corrupt streams inside the loaded bits.
+	VMX_FORCEINLINE uint32_t Golomb(uint32_t marker)
+	{
+		const uint64_t rem = Bits << marker;
+		uint32_t bc = (uint32_t)__lzcnt64(rem);
+		if (bc > 24U) bc = 24U;
+		const uint32_t val = (uint32_t)((rem << bc) >> (62U - bc));
+		Skip(marker + bc + bc + 2U);
+		return val;
+	}
+	// Moves to the byte boundary where the next plane starts, giving back any zero code read past this plane.
+	VMX_FORCEINLINE void Finish(VMX_SLICE_DATA& d, buffer_t terms) const
+	{
+		const uint32_t rewind = (terms > 0 && terms < 64) ? (uint32_t)GolombZeroCodeLut[terms].length : 0U;
+		const BYTE* next = Pos - ((Left + rewind) >> 3);
+		if (next < d.Stream) next = d.Stream;
+		d.StreamPos = const_cast<BYTE*>(next);
+		d.BitsLeft = VMX_BITSSIZE;
+		memcpy(&d.TempRead, d.StreamPos, sizeof(buffer_t));
+		d.TempRead = VMX_BUFFERSWAP(d.TempRead);
+	}
+};
+
+// Reads symbols until the block is complete. Returns the zigzag index of the last coefficient stored.
+static VMX_FORCEINLINE buffer_t VMX_ReadAcBlock(VMX_BitReader& ac, buffer_t& terms, short* coef)
+{
+	buffer_t last = 0;
+	while (terms < 64)
+	{
+		ac.Refill();
+		for (int n = 0; n < 4 && terms < 64; n++)
+		{
+			const GolombLookup l = GolombLookupLut[ac.Bits >> 52];
+			if (!l.length)
+			{
+				ac.Refill();
+				if ((int64_t)ac.Bits >= 0)
+				{
+					const uint32_t val = ac.Golomb(1);
+					last = terms;
+					coef[kScanTransposed[terms]] = (short)GetIntFrom2MagSign(((int)val - 1));
+					terms++;
+				}
+				else if ((int64_t)(ac.Bits << 1) < 0)
+				{
+					ac.Skip(2);
+					terms++;
+				}
+				else
+				{
+					terms += ac.Golomb(2);
+				}
+				break;
+			}
+			ac.Skip(l.length);
+			last = terms;
+			coef[kScanTransposed[terms]] = l.value;
+			terms += l.zeros;
+		}
+	}
+	return last;
+}
+
+// DC difference: "1x" is zero, otherwise one Exp-Golomb code. No data-dependent branches.
+static VMX_FORCEINLINE int VMX_ReadDc(VMX_BitReader& dc)
+{
+	dc.Refill();
+	const bool zero = (int64_t)dc.Bits < 0;
+	const uint64_t rem = dc.Bits << 1;
+	uint32_t bc = (uint32_t)__lzcnt64(rem);
+	if (bc > 24U) bc = 24U;
+	const int val = (int)((rem << bc) >> (62U - bc));
+	dc.Skip(zero ? 2U : 3U + bc + bc);
+	const int sign = (val & 1) - 1, mag = val >> 1;
+	return zero ? 0 : (mag ^ sign) - sign;
+}
+
 void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
-
 	VMX_PLANE plane = *pPlane;
 
 	int height = VMX_SLICE_HEIGHT;
@@ -1536,90 +1073,36 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 
 	int dcshift = instance->DCShift;
 
-	VMX_SLICE_DATA dataDC = s->DC;
-	VMX_SLICE_DATA dataAC = s->AC;
+	VMX_BitReader dc(s->DC), ac(s->AC);
 	short* TempBlock = s->TempBlock;
-	short* TempBlock2 = s->TempBlock2;
 
 	unsigned short* matrix = instance->DecodeMatrix;
-
-	int validCount = 0;
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 8)
 		{
-			memset(TempBlock2, 0, 128);
-			//Decode 64 values		
-			validCount = 0;
-			if (termsToDecode < 64)
+			const bool hasAc = termsToDecode < 64;
+			buffer_t last = 0;
+			if (hasAc)
 			{
-				validCount = 1;
-			}
-			while (termsToDecode < 64)
-			{
-				GolombLookup l = GolombLookupLut[(dataAC.TempRead >> (dataAC.BitsLeft - 12)) & 0xFFF];
-				if (l.length)
-				{
-					dataAC.BitsLeft -= l.length;
-					TempBlock2[termsToDecode] = l.value;
-					termsToDecode += l.zeros;
-				}
-				else {
-					bc = 0;
-					GETBITB(dataAC, b);
-					if (b)
-					{
-						GETBITB(dataAC, b);
-						if (b)
-						{
-							termsToDecode++;
-						}
-						else {
-							GETZEROSB(dataAC, bc);
-							bc += 2;
-							GETBITSB(dataAC, bc, val);
-							termsToDecode += val;
-							bc = 0;
-						}
-					}
-					else {
-						GETZEROSB(dataAC, bc);
-						bc += 2;
-						GETBITSB(dataAC, bc, val);
-						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
-						termsToDecode++;
-					}
-				}
-
-				RELOADBITS(dataAC);
+				memset(TempBlock, 0, 128);
+				last = VMX_ReadAcBlock(ac, termsToDecode, TempBlock);
 			}
 			termsToDecode -= 64;
 
-			//Read DC
-			GETBIT(dataDC, b);
-			if (b)
+			dcPred = (short)(dcPred + (short)(VMX_ReadDc(dc) * (1 << dcshift)));
+
+			if (hasAc)
 			{
-				GETBIT(dataDC, b);
+				TempBlock[0] = (short)dcPred;
+				if (last < kCornerCoefs) VMX_IDCT_8X8_NEON<false, true>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
+				else VMX_IDCT_8X8_NEON<false, false>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
 			}
 			else {
-				GETZEROS(dataDC, bc);
-				bc += 2;
-				GETBITS(dataDC, bc, val);
-				TempBlock2[0] = GetIntFrom2MagSign((val - 1));
-				TempBlock2[0] = static_cast<short>(static_cast<int>(TempBlock2[0]) * (1 << dcshift));
-			}
-
-			TempBlock = TempBlock2;
-			TempBlock[0] += dcPred;
-			dcPred = TempBlock[0];
-
-			if (validCount)
-			{
-				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(TempBlock, matrix, (BYTE*)pDst, stride, shift);
-			}
-			else {
-				VMX_BROADCAST_DC_8X8_128(TempBlock[0], (BYTE*)pDst, stride, shift);
+				VMX_BROADCAST_DC_8X8_128((short)dcPred, (BYTE*)pDst, stride, shift);
 			}
 
 			pDst += 8;
@@ -1628,20 +1111,12 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 
 	}
 
-	REWINDOVERREAD(dataAC);
-
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
-	s->AC = dataAC;
-	s->DC = dataDC;
+	ac.Finish(s->AC, termsToDecode);
+	dc.Finish(s->DC, 0);
 }
 
 void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
-	buffer_t b = 0;
-	buffer_t bc = 0;
-	buffer_t val = 0;
-
 	VMX_PLANE plane = *pPlane;
 
 	int height = VMX_SLICE_HEIGHT;
@@ -1657,91 +1132,38 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 	int dcshift = instance->DCShift;
 
-	VMX_SLICE_DATA dataDC = s->DC;
-	VMX_SLICE_DATA dataAC = s->AC;
+	VMX_BitReader dc(s->DC), ac(s->AC);
 	short* TempBlock = s->TempBlock;
-	short* TempBlock2 = s->TempBlock2;
 
 	unsigned short* matrix = instance->DecodeMatrix;
-
-	int validCount = 0;
+	alignas(16) unsigned short matrixT[64];
+	VMX_TransposeMatrix(matrix, matrixT);
 
 	for (int y = 0; y < height; y += 8)
 	{
 		for (int x = 0; x < stride; x += 16)
 		{
-			memset(TempBlock2, 0, 128);
-			//Decode 64 values		
-			validCount = 0;
-			if (termsToDecode < 64)
+			const bool hasAc = termsToDecode < 64;
+			buffer_t last = 0;
+			if (hasAc)
 			{
-				validCount = 1;
-			}
-			while (termsToDecode < 64)
-			{
-				GolombLookup l = GolombLookupLut[(dataAC.TempRead >> (dataAC.BitsLeft - 12)) & 0xFFF];
-				if (l.length)
-				{
-					dataAC.BitsLeft -= l.length;
-					TempBlock2[termsToDecode] = l.value;
-					termsToDecode += l.zeros;
-				}
-				else {
-					bc = 0;
-					GETBITB(dataAC, b);
-					if (b)
-					{
-						GETBITB(dataAC, b);
-						if (b)
-						{
-							termsToDecode++;
-						}
-						else {
-							GETZEROSB(dataAC, bc);
-							bc += 2;
-							GETBITSB(dataAC, bc, val);
-							termsToDecode += val;
-							bc = 0;
-						}
-					}
-					else {
-						GETZEROSB(dataAC, bc);
-						bc += 2;
-						GETBITSB(dataAC, bc, val);
-						TempBlock2[termsToDecode] = GetIntFrom2MagSign((val - 1));
-						termsToDecode++;
-					}
-				}
-
-				RELOADBITS(dataAC);
+				memset(TempBlock, 0, 128);
+				last = VMX_ReadAcBlock(ac, termsToDecode, TempBlock);
 			}
 			termsToDecode -= 64;
 
-			//Read DC
-			GETBIT(dataDC, b);
-			if (b)
-			{
-				GETBIT(dataDC, b);
-			}
-			else {
-				GETZEROS(dataDC, bc);
-				bc += 2;
-				GETBITS(dataDC, bc, val);
-				TempBlock2[0] = GetIntFrom2MagSign((val - 1));
-				TempBlock2[0] = static_cast<short>(static_cast<int>(TempBlock2[0]) * (1 << dcshift));
-			}
+			dcPred = (short)(dcPred + (short)(VMX_ReadDc(dc) * (1 << dcshift)));
 
-			TempBlock = TempBlock2;
-			TempBlock[0] += dcPred;
-			dcPred = TempBlock[0];
-
-			validCount = 1;
-			if (validCount)
+			// A block without AC is filled by the broadcast, the rule every other decode path uses.
+			if (hasAc)
 			{
-				VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(TempBlock, matrix, (BYTE*)pDst, stride, shift);
+				TempBlock[0] = (short)dcPred;
+				if (last < kCornerCoefs) VMX_IDCT_8X8_NEON<true, true>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
+				else VMX_IDCT_8X8_NEON<true, false>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
 			}
-			else {
-				VMX_BROADCAST_DC_8X8_128_16(TempBlock[0], (BYTE*)pDst, stride, shift);
+			else
+			{
+				VMX_BROADCAST_DC_8X8_128_16((short)dcPred, (BYTE*)pDst, stride, shift);
 			}
 
 			pDst += 16;
@@ -1750,12 +1172,8 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 	}
 
-	REWINDOVERREAD(dataAC);
-
-	FLUSHREMAININGREADBITS(dataDC);
-	FLUSHREMAININGREADBITS(dataAC);
-	s->AC = dataAC;
-	s->DC = dataDC;
+	ac.Finish(s->AC, termsToDecode);
+	dc.Finish(s->DC, 0);
 }
 
 void VMX_DecodePlanePreviewInternal(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
@@ -2300,880 +1718,6 @@ inline void GetIntFrom2MagSignMinus1V_128(__m128i* input)
 	__m128i b = _mm_mullo_epi16(x, mask);
 	*input = _mm_subs_epi16(a, b);
 }
-
-void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
-
-	//load 8x8x16
-	__m128i a0 = _mm_load_si128((__m128i*) & src[0]);
-	__m128i a1 = _mm_load_si128((__m128i*) & src[8]);
-	__m128i a2 = _mm_load_si128((__m128i*) & src[16]);
-	__m128i a3 = _mm_load_si128((__m128i*) & src[24]);
-	__m128i a4 = _mm_load_si128((__m128i*) & src[32]);
-	__m128i a5 = _mm_load_si128((__m128i*) & src[40]);
-	__m128i a6 = _mm_load_si128((__m128i*) & src[48]);
-	__m128i a7 = _mm_load_si128((__m128i*) & src[56]);
-
-	//Inverse Zig Zag ~47 instructions. Around 40% faster than a loop
-	__m128i v0 = _mm_shuffle_epi8(a0, _mm_set_epi8(7, 6, 15, 14, 9, 8, 5, 4, 13, 12, 11, 10, 3, 2, 1, 0)); //0,1,5,6,2,4,7,3
-	__m128i v1 = _mm_shuffle_epi8(a1, _mm_set_epi8(7, 6, 3, 2, 15, 14, 13, 12, 11, 10, 9, 8, 1, 0, 5, 4)); //10,8,12,13,14,15,9,11
-	__m128i v3 = _mm_shuffle_epi8(a3, _mm_set_epi8(9, 8, 7, 6, 13, 12, 3, 2, 11, 10, 5, 4, 15, 14, 1, 0)); //24,31,26,29,25,30,27,28
-
-	//a0 0, 1, 5, 6, 14, 15, 27, 28, 
-	a0 = _mm_blend_epi16(v0, v1, 0x30); //-,0,0,0,14,15,-,-
-	a0 = _mm_blend_epi16(a0, v3, 0xC0); //-,-,-,-,-,-,27,28
-
-	__m128i v2 = _mm_shuffle_epi8(a2, _mm_set_epi8(5, 4, 13, 12, 9, 8, 1, 0, 3, 2, 15, 14, 7, 6, 11, 10)); //21,19,23,17,16,20,22,18
-	__m128i v5 = _mm_shuffle_epi8(a5, _mm_set_epi8(7, 6, 3, 2, 11, 10, 13, 12, 15, 14, 5, 4, 9, 8, 1, 0)); //40,44,42,47,46,45,41,43
-
-	//a2 3, 8, 12, 17, 25, 30, 41, 43,
-	a2 = _mm_srli_si128(v0, 14); //3
-	a2 = _mm_blend_epi16(a2, v3, 0x30); //25,30
-	a2 = _mm_blend_epi16(a2, v1, 0x6); //8,12
-	a2 = _mm_blend_epi16(a2, v2, 0x8); //-,-,-,17,-,-,-,-
-	a2 = _mm_blend_epi16(a2, v5, 0xC0); //-,-,-,-,-,-,41,43
-
-	//v3 = _mm_shuffle_epi8(a3, _mm_set_epi8(-1, -1, 11, 10, 5, 4, 15, 14, 1, 0, -1, -1, -1, -1, -1, -1)); //-,-,-,24,31,26,29,-
-	v3 = _mm_slli_si128(v3, 6);
-	__m128i v4 = _mm_shuffle_epi8(a4, _mm_set_epi8(13, 12, 3, 2, 5, 4, 15, 14, 1, 0, 11, 10, 9, 8, 7, 6)); //35,36,37,32,39,34,33,38
-
-	//a1 2, 4, 7, 13, 16, 26, 29, 42,
-	v0 = _mm_srli_si128(v0, 8); //2,4,7,3,0,0,0,0
-	a1 = _mm_blend_epi16(v0, v1, 0x8); //13
-	a1 = _mm_blend_epi16(a1, v2, 0x10); //-,-,-,-,16,-,-,-
-	a1 = _mm_blend_epi16(a1, v3, 0x60); //-,-,-,-,-,26,29,-
-
-	__m128i v6 = _mm_shuffle_epi8(a6, _mm_set_epi8(13, 12, 9, 8, -1, -1, 5, 4, 3, 2, 1, 0, -1, -1, -1, -1)); //-,-,48,49,50,-,52,54
-	__m128i v7 = _mm_shuffle_epi8(a7, _mm_set_epi8(15, 14, 13, 12, 5, 4, 3, 2, 11, 10, 7, 6, 1, 0, 9, 8)); //60,56,59,61,57,58,62,63
-
-	//a4 10, 19, 23, 32, 39, 45, 52, 54, 
-	a4 = _mm_blend_epi16(v1, v6, 0xC0); //10 + 52,54
-	a4 = _mm_blend_epi16(a4, v2, 0x6); //-,19,23,-,-,-,-,-
-	a4 = _mm_blend_epi16(a4, v4, 0x18); //32,39
-	a4 = _mm_blend_epi16(a4, v5, 0x20); //45
-
-	__m128i x6 = _mm_shuffle_epi8(a6, _mm_set_epi8(11, 10, 15, 14, 7, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)); //-,-,-,-,-,51,55,53
-
-	//a3 9, 11, 18, 24, 31, 40, 44, 53, 
-	a3 = _mm_srli_si128(v1, 12); //9,11,-,-,-,-,-,-
-	a3 = _mm_blend_epi16(a3, v3, 0x18); //-,-,-,24,31,-,-,-
-	a3 = _mm_blend_epi16(a3, x6, 0x80); //53
-
-	//a7 35, 36, 48, 49, 57, 58, 62, 63 
-	a7 = _mm_blend_epi16(v7, v4, 0x3); //-,-,-,-,57,58,62,63 + //35,36
-	a7 = _mm_blend_epi16(a7, v6, 0xC); //48,49
-
-	//a6 21, 34, 37, 47, 50, 56, 59, 61,
-	a6 = _mm_slli_si128(v7, 8); //-,-,-,-,56,59,61
-	a6 = _mm_blend_epi16(a6, v4, 0x4); //-,-,37,-,-,-,-,-
-	a6 = _mm_blend_epi16(a6, v6, 0x10); //50
-	a6 = _mm_blend_epi16(a6, v5, 0x8); //47
-	a6 = _mm_blend_epi16(a6, v2, 0x1); //21
-
-	v4 = _mm_srli_si128(v4, 8); //-,34,33,38,-,-,-,-
-
-	//a5 20, 22, 33, 38, 46, 51, 55, 60,
-	v2 = _mm_srli_si128(v2, 10);
-	a5 = _mm_slli_si128(v7, 14); //-,-,-,-,-,-,60
-	a5 = _mm_blend_epi16(a5, v4, 0xC); //33,38
-	a5 = _mm_blend_epi16(a5, v2, 0x3); //20,22
-	a5 = _mm_blend_epi16(a5, v5, 0x10); //46
-	a5 = _mm_blend_epi16(a5, x6, 0x60); //51,55
-
-	a6 = _mm_blend_epi16(a6, v4, 0x2); //34
-	a3 = _mm_blend_epi16(a3, v2, 0x4); //18
-
-	v5 = _mm_slli_si128(v5, 10); //-,-,-,-,-,40,44,42
-	a3 = _mm_blend_epi16(a3, v5, 0x60); //40,44
-	a1 = _mm_blend_epi16(a1, v5, 0x80); //42
-
-
-	//load quant
-	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
-	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
-	__m128i c2 = _mm_load_si128((__m128i*) & matrix[16]);
-	__m128i c3 = _mm_load_si128((__m128i*) & matrix[24]);
-	__m128i c4 = _mm_load_si128((__m128i*) & matrix[32]);
-	__m128i c5 = _mm_load_si128((__m128i*) & matrix[40]);
-	__m128i c6 = _mm_load_si128((__m128i*) & matrix[48]);
-	__m128i c7 = _mm_load_si128((__m128i*) & matrix[56]);
-
-	//multiply
-	a0 = _mm_mullo_epi16(a0, c0);
-	a1 = _mm_mullo_epi16(a1, c1);
-	a2 = _mm_mullo_epi16(a2, c2);
-	a3 = _mm_mullo_epi16(a3, c3);
-	a4 = _mm_mullo_epi16(a4, c4);
-	a5 = _mm_mullo_epi16(a5, c5);
-	a6 = _mm_mullo_epi16(a6, c6);
-	a7 = _mm_mullo_epi16(a7, c7);
-
-	//shift
-	a0 = _mm_srai_epi16(a0, 4);
-	a1 = _mm_srai_epi16(a1, 4);
-	a2 = _mm_srai_epi16(a2, 4);
-	a3 = _mm_srai_epi16(a3, 4);
-	a4 = _mm_srai_epi16(a4, 4);
-	a5 = _mm_srai_epi16(a5, 4);
-	a6 = _mm_srai_epi16(a6, 4);
-	a7 = _mm_srai_epi16(a7, 4);
-
-	// /////////////////////////////
-	// //////////Row 1 And row 3
-	// ////////////////////////////
-	__m128i r_xmm0 = a0;
-	__m128i r_xmm4 = a2;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	__m128i r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_04_128[0]));
-	__m128i r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_04_128[16]));
-	__m128i r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_04_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_04_128[24]));
-	__m128i r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	__m128i r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_26_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	__m128i r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_26_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_26_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_26_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row0 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row2 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 5 And row 7
-	// ////////////////////////////
-	r_xmm0 = a4;
-	r_xmm4 = a6;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_04_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_04_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_04_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_04_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_26_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_26_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_26_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_26_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row4 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row6 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 4 And row 2
-	// ////////////////////////////
-	r_xmm0 = a3;
-	r_xmm4 = a1;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_35_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_35_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_35_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_35_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_17_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_17_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_17_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_17_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row3 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row1 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 6 And row 8
-	// ////////////////////////////
-	r_xmm0 = a5;
-	r_xmm4 = a7;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_35_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_35_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_35_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_35_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_17_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_17_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_17_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_17_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row5 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row7 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	r_xmm1 = _mm_loadu_si128((__m128i*) tg_3_16_128);
-	r_xmm2 = row5;
-	r_xmm3 = row3;
-	r_xmm0 = _mm_mulhi_epi16(row5, r_xmm1);
-	r_xmm1 = _mm_mulhi_epi16(r_xmm1, r_xmm3);
-	r_xmm5 = _mm_loadu_si128((__m128i*) tg_1_16_128);
-	r_xmm6 = row7;
-	r_xmm4 = _mm_mulhi_epi16(row7, r_xmm5);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm2);
-	r_xmm5 = _mm_mulhi_epi16(r_xmm5, row1);
-	r_xmm1 = _mm_adds_epi16(r_xmm1, r_xmm3);
-	r_xmm7 = row6;
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm3);
-	r_xmm3 = _mm_loadu_si128((__m128i*) tg_2_16_128);
-	r_xmm2 = _mm_subs_epi16(r_xmm2, r_xmm1);
-	r_xmm7 = _mm_mulhi_epi16(r_xmm7, r_xmm3);
-	r_xmm1 = r_xmm0;
-	r_xmm3 = _mm_mulhi_epi16(r_xmm3, row2);
-	r_xmm5 = _mm_subs_epi16(r_xmm5, r_xmm6);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, row1);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm4);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, *((__m128i*) one_corr_128));
-	r_xmm4 = _mm_subs_epi16(r_xmm4, r_xmm1);
-	r_xmm6 = r_xmm5;
-	r_xmm5 = _mm_subs_epi16(r_xmm5, r_xmm2);
-	r_xmm5 = _mm_adds_epi16(r_xmm5, *((__m128i*) one_corr_128));
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm2);
-	__m128i temp7 = r_xmm0;
-	r_xmm1 = r_xmm4;
-	r_xmm0 = _mm_load_si128((__m128i*) cos_4_16_128);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, r_xmm5);
-	r_xmm2 = _mm_load_si128((__m128i*) cos_4_16_128);
-	r_xmm2 = _mm_mulhi_epi16(r_xmm2, r_xmm4);
-	__m128i temp3 = r_xmm6;
-	r_xmm1 = _mm_subs_epi16(r_xmm1, r_xmm5);
-	r_xmm7 = _mm_adds_epi16(r_xmm7, row2);
-	r_xmm3 = _mm_subs_epi16(r_xmm3, row6);
-	r_xmm6 = row0;
-	r_xmm0 = _mm_mulhi_epi16(r_xmm0, r_xmm1);
-	r_xmm5 = row4;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, r_xmm6);
-	r_xmm6 = _mm_subs_epi16(r_xmm6, row4);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, r_xmm2);
-	r_xmm4 = _mm_or_si128(r_xmm4, *((__m128i*) one_corr_128));
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm1);
-	r_xmm0 = _mm_or_si128(r_xmm0, *((__m128i*) one_corr_128));
-	r_xmm2 = r_xmm5;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, r_xmm7);
-	r_xmm1 = r_xmm6;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, *((__m128i*) round_inv_col_128));
-	r_xmm2 = _mm_subs_epi16(r_xmm2, r_xmm7);
-	r_xmm7 = temp7;
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm3);
-	r_xmm6 = _mm_adds_epi16(r_xmm6, *((__m128i*) round_inv_col_128));
-	r_xmm7 = _mm_adds_epi16(r_xmm7, r_xmm5);
-	r_xmm7 = _mm_srai_epi16(r_xmm7, SHIFT_INV_COL);
-	r_xmm1 = _mm_subs_epi16(r_xmm1, r_xmm3);
-	r_xmm1 = _mm_adds_epi16(r_xmm1, *((__m128i*) round_inv_corr_128));
-	r_xmm3 = r_xmm6;
-	r_xmm2 = _mm_adds_epi16(r_xmm2, *((__m128i*) round_inv_corr_128));
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm4);
-
-	__m128i vadd = _mm_set1_epi16(addVal);
-	r_xmm7 = _mm_adds_epi16(r_xmm7, vadd);
-
-	r_xmm6 = _mm_srai_epi16(r_xmm6, SHIFT_INV_COL);
-
-	r_xmm6 = _mm_adds_epi16(r_xmm6, vadd);
-	r_xmm6 = _mm_packus_epi16(r_xmm7, r_xmm6);
-
-	BYTE itemp[16];
-	_mm_storeu_si128((__m128i*) (&itemp[0]), r_xmm6);
-	memcpy(dst, &itemp[0], 8);
-	dst += stride;
-	memcpy(dst, &itemp[8], 8);
-	dst += stride;
-
-	r_xmm7 = r_xmm1;
-	r_xmm1 = _mm_adds_epi16(r_xmm1, r_xmm0);
-
-	r_xmm1 = _mm_srai_epi16(r_xmm1, SHIFT_INV_COL);
-	r_xmm6 = temp3;
-	r_xmm7 = _mm_subs_epi16(r_xmm7, r_xmm0);
-	r_xmm7 = _mm_srai_epi16(r_xmm7, SHIFT_INV_COL);
-
-	r_xmm1 = _mm_adds_epi16(r_xmm1, vadd);
-
-	r_xmm5 = _mm_subs_epi16(r_xmm5, temp7);
-	r_xmm5 = _mm_srai_epi16(r_xmm5, SHIFT_INV_COL);
-
-	r_xmm5 = _mm_adds_epi16(r_xmm5, vadd);
-
-	r_xmm3 = _mm_subs_epi16(r_xmm3, r_xmm4);
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm2);
-	r_xmm2 = _mm_subs_epi16(r_xmm2, temp3);
-	r_xmm6 = _mm_srai_epi16(r_xmm6, SHIFT_INV_COL);
-	r_xmm2 = _mm_srai_epi16(r_xmm2, SHIFT_INV_COL);
-
-	r_xmm6 = _mm_adds_epi16(r_xmm6, vadd);
-	r_xmm6 = _mm_packus_epi16(r_xmm1, r_xmm6);
-
-	_mm_storeu_si128((__m128i*) (&itemp[0]), r_xmm6);
-	memcpy(dst, &itemp[0], 8);
-	dst += stride;
-	memcpy(dst, &itemp[8], 8);
-	dst += stride;
-
-	r_xmm3 = _mm_srai_epi16(r_xmm3, SHIFT_INV_COL);
-
-	r_xmm2 = _mm_adds_epi16(r_xmm2, vadd);
-
-	r_xmm7 = _mm_adds_epi16(r_xmm7, vadd);
-	r_xmm7 = _mm_packus_epi16(r_xmm2, r_xmm7);
-
-	_mm_storeu_si128((__m128i*) (&itemp[0]), r_xmm7);
-	memcpy(dst, &itemp[0], 8);
-	dst += stride;
-	memcpy(dst, &itemp[8], 8);
-	dst += stride;
-
-	r_xmm3 = _mm_adds_epi16(r_xmm3, vadd);
-	r_xmm3 = _mm_packus_epi16(r_xmm3, r_xmm5);
-
-	_mm_storeu_si128((__m128i*) (&itemp[0]), r_xmm3);
-	memcpy(dst, &itemp[0], 8);
-	dst += stride;
-	memcpy(dst, &itemp[8], 8);
-	dst += stride;
-
-}
-
-
-void VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(short* src, unsigned short* matrix, BYTE* dst, int stride, short addVal) {
-
-	//load 8x8x16
-	__m128i a0 = _mm_load_si128((__m128i*) & src[0]);
-	__m128i a1 = _mm_load_si128((__m128i*) & src[8]);
-	__m128i a2 = _mm_load_si128((__m128i*) & src[16]);
-	__m128i a3 = _mm_load_si128((__m128i*) & src[24]);
-	__m128i a4 = _mm_load_si128((__m128i*) & src[32]);
-	__m128i a5 = _mm_load_si128((__m128i*) & src[40]);
-	__m128i a6 = _mm_load_si128((__m128i*) & src[48]);
-	__m128i a7 = _mm_load_si128((__m128i*) & src[56]);
-
-	//Inverse Zig Zag ~47 instructions. Around 40% faster than a loop
-	__m128i v0 = _mm_shuffle_epi8(a0, _mm_set_epi8(7, 6, 15, 14, 9, 8, 5, 4, 13, 12, 11, 10, 3, 2, 1, 0)); //0,1,5,6,2,4,7,3
-	__m128i v1 = _mm_shuffle_epi8(a1, _mm_set_epi8(7, 6, 3, 2, 15, 14, 13, 12, 11, 10, 9, 8, 1, 0, 5, 4)); //10,8,12,13,14,15,9,11
-	__m128i v3 = _mm_shuffle_epi8(a3, _mm_set_epi8(9, 8, 7, 6, 13, 12, 3, 2, 11, 10, 5, 4, 15, 14, 1, 0)); //24,31,26,29,25,30,27,28
-
-	//a0 0, 1, 5, 6, 14, 15, 27, 28, 
-	a0 = _mm_blend_epi16(v0, v1, 0x30); //-,0,0,0,14,15,-,-
-	a0 = _mm_blend_epi16(a0, v3, 0xC0); //-,-,-,-,-,-,27,28
-
-	__m128i v2 = _mm_shuffle_epi8(a2, _mm_set_epi8(5, 4, 13, 12, 9, 8, 1, 0, 3, 2, 15, 14, 7, 6, 11, 10)); //21,19,23,17,16,20,22,18
-	__m128i v5 = _mm_shuffle_epi8(a5, _mm_set_epi8(7, 6, 3, 2, 11, 10, 13, 12, 15, 14, 5, 4, 9, 8, 1, 0)); //40,44,42,47,46,45,41,43
-
-	//a2 3, 8, 12, 17, 25, 30, 41, 43,
-	a2 = _mm_srli_si128(v0, 14); //3
-	a2 = _mm_blend_epi16(a2, v3, 0x30); //25,30
-	a2 = _mm_blend_epi16(a2, v1, 0x6); //8,12
-	a2 = _mm_blend_epi16(a2, v2, 0x8); //-,-,-,17,-,-,-,-
-	a2 = _mm_blend_epi16(a2, v5, 0xC0); //-,-,-,-,-,-,41,43
-
-	//v3 = _mm_shuffle_epi8(a3, _mm_set_epi8(-1, -1, 11, 10, 5, 4, 15, 14, 1, 0, -1, -1, -1, -1, -1, -1)); //-,-,-,24,31,26,29,-
-	v3 = _mm_slli_si128(v3, 6);
-	__m128i v4 = _mm_shuffle_epi8(a4, _mm_set_epi8(13, 12, 3, 2, 5, 4, 15, 14, 1, 0, 11, 10, 9, 8, 7, 6)); //35,36,37,32,39,34,33,38
-
-	//a1 2, 4, 7, 13, 16, 26, 29, 42,
-	v0 = _mm_srli_si128(v0, 8); //2,4,7,3,0,0,0,0
-	a1 = _mm_blend_epi16(v0, v1, 0x8); //13
-	a1 = _mm_blend_epi16(a1, v2, 0x10); //-,-,-,-,16,-,-,-
-	a1 = _mm_blend_epi16(a1, v3, 0x60); //-,-,-,-,-,26,29,-
-
-	__m128i v6 = _mm_shuffle_epi8(a6, _mm_set_epi8(13, 12, 9, 8, -1, -1, 5, 4, 3, 2, 1, 0, -1, -1, -1, -1)); //-,-,48,49,50,-,52,54
-	__m128i v7 = _mm_shuffle_epi8(a7, _mm_set_epi8(15, 14, 13, 12, 5, 4, 3, 2, 11, 10, 7, 6, 1, 0, 9, 8)); //60,56,59,61,57,58,62,63
-
-	//a4 10, 19, 23, 32, 39, 45, 52, 54, 
-	a4 = _mm_blend_epi16(v1, v6, 0xC0); //10 + 52,54
-	a4 = _mm_blend_epi16(a4, v2, 0x6); //-,19,23,-,-,-,-,-
-	a4 = _mm_blend_epi16(a4, v4, 0x18); //32,39
-	a4 = _mm_blend_epi16(a4, v5, 0x20); //45
-
-	__m128i x6 = _mm_shuffle_epi8(a6, _mm_set_epi8(11, 10, 15, 14, 7, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1)); //-,-,-,-,-,51,55,53
-
-	//a3 9, 11, 18, 24, 31, 40, 44, 53, 
-	a3 = _mm_srli_si128(v1, 12); //9,11,-,-,-,-,-,-
-	a3 = _mm_blend_epi16(a3, v3, 0x18); //-,-,-,24,31,-,-,-
-	a3 = _mm_blend_epi16(a3, x6, 0x80); //53
-
-	//a7 35, 36, 48, 49, 57, 58, 62, 63 
-	a7 = _mm_blend_epi16(v7, v4, 0x3); //-,-,-,-,57,58,62,63 + //35,36
-	a7 = _mm_blend_epi16(a7, v6, 0xC); //48,49
-
-	//a6 21, 34, 37, 47, 50, 56, 59, 61,
-	a6 = _mm_slli_si128(v7, 8); //-,-,-,-,56,59,61
-	a6 = _mm_blend_epi16(a6, v4, 0x4); //-,-,37,-,-,-,-,-
-	a6 = _mm_blend_epi16(a6, v6, 0x10); //50
-	a6 = _mm_blend_epi16(a6, v5, 0x8); //47
-	a6 = _mm_blend_epi16(a6, v2, 0x1); //21
-
-	v4 = _mm_srli_si128(v4, 8); //-,34,33,38,-,-,-,-
-
-	//a5 20, 22, 33, 38, 46, 51, 55, 60,
-	v2 = _mm_srli_si128(v2, 10);
-	a5 = _mm_slli_si128(v7, 14); //-,-,-,-,-,-,60
-	a5 = _mm_blend_epi16(a5, v4, 0xC); //33,38
-	a5 = _mm_blend_epi16(a5, v2, 0x3); //20,22
-	a5 = _mm_blend_epi16(a5, v5, 0x10); //46
-	a5 = _mm_blend_epi16(a5, x6, 0x60); //51,55
-
-	a6 = _mm_blend_epi16(a6, v4, 0x2); //34
-	a3 = _mm_blend_epi16(a3, v2, 0x4); //18
-
-	v5 = _mm_slli_si128(v5, 10); //-,-,-,-,-,40,44,42
-	a3 = _mm_blend_epi16(a3, v5, 0x60); //40,44
-	a1 = _mm_blend_epi16(a1, v5, 0x80); //42
-
-
-	//load quant
-	__m128i c0 = _mm_load_si128((__m128i*) & matrix[0]);
-	__m128i c1 = _mm_load_si128((__m128i*) & matrix[8]);
-	__m128i c2 = _mm_load_si128((__m128i*) & matrix[16]);
-	__m128i c3 = _mm_load_si128((__m128i*) & matrix[24]);
-	__m128i c4 = _mm_load_si128((__m128i*) & matrix[32]);
-	__m128i c5 = _mm_load_si128((__m128i*) & matrix[40]);
-	__m128i c6 = _mm_load_si128((__m128i*) & matrix[48]);
-	__m128i c7 = _mm_load_si128((__m128i*) & matrix[56]);
-
-	//multiply
-	a0 = _mm_mullo_epi16(a0, c0);
-	a1 = _mm_mullo_epi16(a1, c1);
-	a2 = _mm_mullo_epi16(a2, c2);
-	a3 = _mm_mullo_epi16(a3, c3);
-	a4 = _mm_mullo_epi16(a4, c4);
-	a5 = _mm_mullo_epi16(a5, c5);
-	a6 = _mm_mullo_epi16(a6, c6);
-	a7 = _mm_mullo_epi16(a7, c7);
-
-	//shift
-	a0 = _mm_srai_epi16(a0, 2);
-	a1 = _mm_srai_epi16(a1, 2);
-	a2 = _mm_srai_epi16(a2, 2);
-	a3 = _mm_srai_epi16(a3, 2);
-	a4 = _mm_srai_epi16(a4, 2);
-	a5 = _mm_srai_epi16(a5, 2);
-	a6 = _mm_srai_epi16(a6, 2);
-	a7 = _mm_srai_epi16(a7, 2);
-
-	// /////////////////////////////
-	// //////////Row 1 And row 3
-	// ////////////////////////////
-	__m128i r_xmm0 = a0;
-	__m128i r_xmm4 = a2;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	__m128i r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_04_128[0]));
-	__m128i r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_04_128[16]));
-	__m128i r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_04_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_04_128[24]));
-	__m128i r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	__m128i r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_26_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	__m128i r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_26_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_26_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW10);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_26_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row0 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW10);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row2 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 5 And row 7
-	// ////////////////////////////
-	r_xmm0 = a4;
-	r_xmm4 = a6;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_04_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_04_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_04_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_04_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_26_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_26_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_26_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW10);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_26_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row4 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW10);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row6 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 4 And row 2
-	// ////////////////////////////
-	r_xmm0 = a3;
-	r_xmm4 = a1;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_35_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_35_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_35_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_35_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_17_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_17_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_17_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW10);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_17_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row3 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW10);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row1 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	// /////////////////////////////
-	// //////////Row 6 And row 8
-	// ////////////////////////////
-	r_xmm0 = a5;
-	r_xmm4 = a7;
-	r_xmm0 = _mm_shufflelo_epi16(r_xmm0, 0xd8);
-	r_xmm1 = _mm_shuffle_epi32(r_xmm0, 0);
-	r_xmm1 = _mm_madd_epi16(r_xmm1, *((__m128i*) & tab_i_35_128[0]));
-	r_xmm3 = _mm_shuffle_epi32(r_xmm0, 0x55);
-	r_xmm0 = _mm_shufflehi_epi16(r_xmm0, 0xd8);
-	r_xmm3 = _mm_madd_epi16(r_xmm3, *((__m128i*) & tab_i_35_128[16]));
-	r_xmm2 = _mm_shuffle_epi32(r_xmm0, 0xaa);
-	r_xmm0 = _mm_shuffle_epi32(r_xmm0, 0xff);
-	r_xmm2 = _mm_madd_epi16(r_xmm2, *((__m128i*) & tab_i_35_128[8]));
-	r_xmm4 = _mm_shufflehi_epi16(r_xmm4, 0xd8);
-	r_xmm1 = _mm_add_epi32(r_xmm1, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_shufflelo_epi16(r_xmm4, 0xd8);
-	r_xmm0 = _mm_madd_epi16(r_xmm0, *((__m128i*) & tab_i_35_128[24]));
-	r_xmm5 = _mm_shuffle_epi32(r_xmm4, 0);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm4, 0xaa);
-	r_xmm5 = _mm_madd_epi16(r_xmm5, *((__m128i*) & tab_i_17_128[0]));
-	r_xmm1 = _mm_add_epi32(r_xmm1, r_xmm2);
-	r_xmm2 = r_xmm1;
-	r_xmm7 = _mm_shuffle_epi32(r_xmm4, 0x55);
-	r_xmm6 = _mm_madd_epi16(r_xmm6, *((__m128i*) & tab_i_17_128[8]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm3);
-	r_xmm4 = _mm_shuffle_epi32(r_xmm4, 0xff);
-	r_xmm2 = _mm_sub_epi32(r_xmm2, r_xmm0);
-	r_xmm7 = _mm_madd_epi16(r_xmm7, *((__m128i*) & tab_i_17_128[16]));
-	r_xmm0 = _mm_add_epi32(r_xmm0, r_xmm1);
-	r_xmm2 = _mm_srai_epi32(r_xmm2, SHIFT_INV_ROW10);
-	r_xmm5 = _mm_add_epi32(r_xmm5, *((__m128i*) round_inv_row_128_10));
-	r_xmm4 = _mm_madd_epi16(r_xmm4, *((__m128i*) & tab_i_17_128[24]));
-	r_xmm5 = _mm_add_epi32(r_xmm5, r_xmm6);
-	r_xmm6 = r_xmm5;
-	r_xmm0 = _mm_srai_epi32(r_xmm0, SHIFT_INV_ROW10);
-	r_xmm2 = _mm_shuffle_epi32(r_xmm2, 0x1b);
-	__m128i row5 = _mm_packs_epi32(r_xmm0, r_xmm2);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm7);
-	r_xmm6 = _mm_sub_epi32(r_xmm6, r_xmm4);
-	r_xmm4 = _mm_add_epi32(r_xmm4, r_xmm5);
-	r_xmm6 = _mm_srai_epi32(r_xmm6, SHIFT_INV_ROW10);
-	r_xmm4 = _mm_srai_epi32(r_xmm4, SHIFT_INV_ROW10);
-	r_xmm6 = _mm_shuffle_epi32(r_xmm6, 0x1b);
-	__m128i row7 = _mm_packs_epi32(r_xmm4, r_xmm6);
-	r_xmm1 = _mm_loadu_si128((__m128i*) tg_3_16_128);
-	r_xmm2 = row5;
-	r_xmm3 = row3;
-	r_xmm0 = _mm_mulhi_epi16(row5, r_xmm1);
-	r_xmm1 = _mm_mulhi_epi16(r_xmm1, r_xmm3);
-	r_xmm5 = _mm_loadu_si128((__m128i*) tg_1_16_128);
-	r_xmm6 = row7;
-	r_xmm4 = _mm_mulhi_epi16(row7, r_xmm5);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm2);
-	r_xmm5 = _mm_mulhi_epi16(r_xmm5, row1);
-	r_xmm1 = _mm_adds_epi16(r_xmm1, r_xmm3);
-	r_xmm7 = row6;
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm3);
-	r_xmm3 = _mm_loadu_si128((__m128i*) tg_2_16_128);
-	r_xmm2 = _mm_subs_epi16(r_xmm2, r_xmm1);
-	r_xmm7 = _mm_mulhi_epi16(r_xmm7, r_xmm3);
-	r_xmm1 = r_xmm0;
-	r_xmm3 = _mm_mulhi_epi16(r_xmm3, row2);
-	r_xmm5 = _mm_subs_epi16(r_xmm5, r_xmm6);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, row1);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm4);
-	r_xmm0 = _mm_adds_epi16(r_xmm0, *((__m128i*) one_corr_128));
-	r_xmm4 = _mm_subs_epi16(r_xmm4, r_xmm1);
-	r_xmm6 = r_xmm5;
-	r_xmm5 = _mm_subs_epi16(r_xmm5, r_xmm2);
-	r_xmm5 = _mm_adds_epi16(r_xmm5, *((__m128i*) one_corr_128));
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm2);
-	__m128i temp7 = r_xmm0;
-	r_xmm1 = r_xmm4;
-	r_xmm0 = _mm_load_si128((__m128i*) cos_4_16_128);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, r_xmm5);
-	r_xmm2 = _mm_load_si128((__m128i*) cos_4_16_128);
-	r_xmm2 = _mm_mulhi_epi16(r_xmm2, r_xmm4);
-	__m128i temp3 = r_xmm6;
-	r_xmm1 = _mm_subs_epi16(r_xmm1, r_xmm5);
-	r_xmm7 = _mm_adds_epi16(r_xmm7, row2);
-	r_xmm3 = _mm_subs_epi16(r_xmm3, row6);
-	r_xmm6 = row0;
-	r_xmm0 = _mm_mulhi_epi16(r_xmm0, r_xmm1);
-	r_xmm5 = row4;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, r_xmm6);
-	r_xmm6 = _mm_subs_epi16(r_xmm6, row4);
-	r_xmm4 = _mm_adds_epi16(r_xmm4, r_xmm2);
-	r_xmm4 = _mm_or_si128(r_xmm4, *((__m128i*) one_corr_128));
-	r_xmm0 = _mm_adds_epi16(r_xmm0, r_xmm1);
-	r_xmm0 = _mm_or_si128(r_xmm0, *((__m128i*) one_corr_128));
-	r_xmm2 = r_xmm5;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, r_xmm7);
-	r_xmm1 = r_xmm6;
-	r_xmm5 = _mm_adds_epi16(r_xmm5, *((__m128i*) round_inv_col_128_10));
-	r_xmm2 = _mm_subs_epi16(r_xmm2, r_xmm7);
-	r_xmm7 = temp7;
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm3);
-	r_xmm6 = _mm_adds_epi16(r_xmm6, *((__m128i*) round_inv_col_128_10));
-	r_xmm7 = _mm_adds_epi16(r_xmm7, r_xmm5);
-	r_xmm7 = _mm_srai_epi16(r_xmm7, SHIFT_INV_COL10);
-	r_xmm1 = _mm_subs_epi16(r_xmm1, r_xmm3);
-	r_xmm1 = _mm_adds_epi16(r_xmm1, *((__m128i*) round_inv_corr_128_10));
-	r_xmm3 = r_xmm6;
-	r_xmm2 = _mm_adds_epi16(r_xmm2, *((__m128i*) round_inv_corr_128_10));
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm4);
-
-	__m128i vadd = _mm_set1_epi16(addVal);
-	__m128i mmax = _mm_set1_epi16(1023);
-	__m128i mmin = _mm_setzero_si128();
-
-	r_xmm7 = _mm_adds_epi16(r_xmm7, vadd);
-	r_xmm7 = _mm_min_epi16(r_xmm7, mmax);
-	r_xmm7 = _mm_max_epi16(r_xmm7, mmin);
-	r_xmm7 = _mm_slli_epi16(r_xmm7, 6);
-
-	r_xmm6 = _mm_srai_epi16(r_xmm6, SHIFT_INV_COL10);
-
-	r_xmm6 = _mm_adds_epi16(r_xmm6, vadd);
-	r_xmm6 = _mm_min_epi16(r_xmm6, mmax);
-	r_xmm6 = _mm_max_epi16(r_xmm6, mmin);
-	r_xmm6 = _mm_slli_epi16(r_xmm6, 6);
-
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm7);
-	dst += stride;
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm6);
-	dst += stride;
-
-	r_xmm7 = r_xmm1;
-	r_xmm1 = _mm_adds_epi16(r_xmm1, r_xmm0);
-
-	r_xmm1 = _mm_srai_epi16(r_xmm1, SHIFT_INV_COL10);
-	r_xmm6 = temp3;
-	r_xmm7 = _mm_subs_epi16(r_xmm7, r_xmm0);
-	r_xmm7 = _mm_srai_epi16(r_xmm7, SHIFT_INV_COL10);
-
-	r_xmm1 = _mm_adds_epi16(r_xmm1, vadd);
-	r_xmm1 = _mm_min_epi16(r_xmm1, mmax);
-	r_xmm1 = _mm_max_epi16(r_xmm1, mmin);
-	r_xmm1 = _mm_slli_epi16(r_xmm1, 6);
-
-	r_xmm5 = _mm_subs_epi16(r_xmm5, temp7);
-	r_xmm5 = _mm_srai_epi16(r_xmm5, SHIFT_INV_COL10);
-
-	r_xmm5 = _mm_adds_epi16(r_xmm5, vadd);
-	r_xmm5 = _mm_min_epi16(r_xmm5, mmax);
-	r_xmm5 = _mm_max_epi16(r_xmm5, mmin);
-	r_xmm5 = _mm_slli_epi16(r_xmm5, 6);
-
-	r_xmm3 = _mm_subs_epi16(r_xmm3, r_xmm4);
-	r_xmm6 = _mm_adds_epi16(r_xmm6, r_xmm2);
-	r_xmm2 = _mm_subs_epi16(r_xmm2, temp3);
-	r_xmm6 = _mm_srai_epi16(r_xmm6, SHIFT_INV_COL10);
-	r_xmm2 = _mm_srai_epi16(r_xmm2, SHIFT_INV_COL10);
-
-	r_xmm6 = _mm_adds_epi16(r_xmm6, vadd);
-	r_xmm6 = _mm_min_epi16(r_xmm6, mmax);
-	r_xmm6 = _mm_max_epi16(r_xmm6, mmin);
-	r_xmm6 = _mm_slli_epi16(r_xmm6, 6);
-
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm1);
-	dst += stride;
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm6);
-	dst += stride;
-
-	r_xmm3 = _mm_srai_epi16(r_xmm3, SHIFT_INV_COL10);
-
-	r_xmm2 = _mm_adds_epi16(r_xmm2, vadd);
-	r_xmm2 = _mm_min_epi16(r_xmm2, mmax);
-	r_xmm2 = _mm_max_epi16(r_xmm2, mmin);
-	r_xmm2 = _mm_slli_epi16(r_xmm2, 6);
-
-	r_xmm7 = _mm_adds_epi16(r_xmm7, vadd);
-	r_xmm7 = _mm_min_epi16(r_xmm7, mmax);
-	r_xmm7 = _mm_max_epi16(r_xmm7, mmin);
-	r_xmm7 = _mm_slli_epi16(r_xmm7, 6);
-
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm2);
-	dst += stride;
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm7);
-	dst += stride;
-
-	r_xmm3 = _mm_adds_epi16(r_xmm3, vadd);
-	r_xmm3 = _mm_min_epi16(r_xmm3, mmax);
-	r_xmm3 = _mm_max_epi16(r_xmm3, mmin);
-	r_xmm3 = _mm_slli_epi16(r_xmm3, 6);
-
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm3);
-	dst += stride;
-	_mm_storeu_si128((__m128i*) (&dst[0]), r_xmm5);
-	dst += stride;
-
-}
-
 
 void VMX_BROADCAST_DC_8X8_128(short src, BYTE* dst, int stride, short addVal)
 {
