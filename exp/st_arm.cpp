@@ -22,6 +22,8 @@
 * SOFTWARE.
 *
 */
+#include <cstdio>
+#include <algorithm>
 #include "pch.h"
 #include "vmxcodec_arm.h"
 #include <cstring>
@@ -222,6 +224,8 @@ struct VMX_FdctMatrixNeon
 	// max |r1..r7| <= zeroM and max(r0) - min(r0) <= zeroR (see VMX_AcIsZero). -1 disables it.
 	int zeroM;
 	int zeroR;
+	int z4u, z2u;
+	int zk[8];
 };
 
 static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
@@ -286,6 +290,36 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 	// Row pass bounds, with s/d the saturated pair sums and differences it starts from:
 	// rows 1-7: |y| <= (4 * 22725 * 2 * M) >> 16, + 1 for the rounding (the largest per-row constant sum is n's);
 	// row 0: |s0 - s1 - s2 + s3| <= 4 R, so |y4| <= R + 1, and y1-y3 and y5-y7 stay below that.
+	{
+		int Tk[8];
+		for (int k = 0; k < 8; k++) Tk[k] = shift ? 32767 : -1;
+		for (int i = 1; i < 64; i++)
+		{
+			const int k = i & 7;
+			if (Tk[k] < 0) continue;
+			const uint32_t recip = prep.m[i + 64];
+			const int n = (int16_t)prep.m[i + 128];
+			const uint64_t lim = (uint64_t)1 << (16 + (n < 0 ? -n : 0));
+			const int64_t t = recip ? (int64_t)((lim + recip - 1) / recip) - (int64_t)prep.m[i] - 1 : 32767;
+			if (t < Tk[k]) Tk[k] = t < 0 ? -1 : (int)t;
+		}
+		int t4 = 32767, t2 = 32767;
+		for (int k = 4; k < 8; k++) if (Tk[k] < t4) t4 = Tk[k];
+		for (int k = 2; k < 8; k++) if (Tk[k] < t2) t2 = Tk[k];
+		prep.z4u = t4 > 0 ? (int)(((int64_t)t4 * 65536 - 1) / 181800) : -1;
+		prep.z2u = t2 > 0 ? (int)(((int64_t)t2 * 65536 - 1) / 181800) : -1;
+		for (int k = 0; k < 8; k++)
+		{
+			int S = 0;
+			for (int j = 0; j < 7; j++) {}
+			const int nn = kFdctRowConst[0][k], A = kFdctRowConst[1][k], B = kFdctRowConst[2][k];
+			const int oc = kFdctRowConst[3][k] + kFdctRowConst[4][k] + kFdctRowConst[5][k] + kFdctRowConst[6][k];
+			S = 4 * nn; if (2 * (A + B) > S) S = 2 * (A + B); if (oc > S) S = oc;
+			prep.zk[k] = Tk[k] > 0 ? (int)(((int64_t)Tk[k] * 65536 - 1) / (2 * S)) : -1;
+		}
+		static bool once = false;
+		if (!once) { once = true; fprintf(stderr, "ZK z4u=%d z2u=%d zk=%d %d %d %d %d %d %d %d zeroM=%d\n", prep.z4u, prep.z2u, prep.zk[0], prep.zk[1], prep.zk[2], prep.zk[3], prep.zk[4], prep.zk[5], prep.zk[6], prep.zk[7], T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1); }
+	}
 	prep.zeroM = T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1;
 	prep.zeroR = T > 0 ? T - 1 : -1;
 }
@@ -783,9 +817,9 @@ static VMX_FORCEINLINE short VMX_DcOnly(int16x8_t r0, const uint16_t* matrix)
 // Transform and quantize one 8-bit block for the encode loop. Returns true, with the quantized DC
 // in dcq and out untouched, when every AC coefficient is zero.
 // Chroma: 0..255 samples with no addVal (the U and V planes), centered here before the row pass.
-#include <cstdio>
 static uint64_t g_vmxst[2][8];
-struct VMX_StPrint { ~VMX_StPrint() { for (int k = 0; k < 2; k++) { const uint64_t* g = g_vmxst[k]; if (!g[0]) continue; fprintf(stderr, "STAT %s blocks=%llu aczero=%.1f%% v4=%.1f%% v2=%.1f%% h4=%.1f%% v4h4=%.1f%% nz/blk=%.2f\n", k ? "chroma" : "luma", (unsigned long long)g[0], 100.0*g[1]/g[0], 100.0*g[2]/g[0], 100.0*g[3]/g[0], 100.0*g[4]/g[0], 100.0*g[5]/g[0], (double)g[6]/g[0]); } } } g_vmxstPrint;
+static uint64_t g_vmxst2[2][8];
+struct VMX_StPrint { ~VMX_StPrint() { for (int k = 0; k < 2; k++) { const uint64_t* g = g_vmxst[k]; if (!g[0]) continue; fprintf(stderr, "STAT %s blocks=%llu aczero=%.1f%% v4=%.1f%% v2=%.1f%% h4=%.1f%% v4h4=%.1f%% nz/blk=%.2f cap4u=%.1f%% cap4l=%.1f%% cap2l=%.1f%% cap2u=%.1f%%\n", k ? "chroma" : "luma", (unsigned long long)g[0], 100.0*g[1]/g[0], 100.0*g[2]/g[0], 100.0*g[3]/g[0], 100.0*g[4]/g[0], 100.0*g[5]/g[0], (double)g[6]/g[0], 100.0*g[7]/g[0], 100.0*g_vmxst2[k][0]/g[0], 100.0*g_vmxst2[k][1]/g[0], 100.0*g_vmxst2[k][2]/g[0]); } } } g_vmxstPrint;
 template <bool DupRows, bool ScaleIsShift, bool Mag, bool Centered, bool Chroma>
 static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const VMX_FdctMatrixNeon& prep, int16x8_t* out, short& dcq, bool tryZero)
 {
@@ -818,6 +852,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		}
 		m &= ~1ULL;
 		uint64_t* g = g_vmxst[Chroma ? 1 : 0];
+		uint64_t* g2 = g_vmxst2[Chroma ? 1 : 0];
 		g[0]++;
 		const uint64_t rowHi4 = 0xF0F0F0F0F0F0F0F0ULL, rowHi6 = 0xFCFCFCFCFCFCFCFCULL, colHi4 = 0xFFFFFFFF00000000ULL;
 		if (!m) g[1]++;
@@ -826,6 +861,16 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 		if (!(m & colHi4)) g[4]++;
 		if (!(m & (rowHi4 | colHi4))) g[5]++;
 		g[6] += __builtin_popcountll(m);
+		int mk[8];
+		for (int k = 0; k < 8; k++) { int16x8_t a = vqabsq_s16(r[k]); mk[k] = vmaxvq_s16(a); }
+		const int m47 = std::max(std::max(mk[4], mk[5]), std::max(mk[6], mk[7]));
+		const int m27 = std::max(m47, std::max(mk[2], mk[3]));
+		if (m47 <= prep.z4u) g[7]++;
+		bool l4 = true, l2 = true;
+		for (int k = 2; k < 8; k++) { if (mk[k] > prep.zk[k]) { l2 = false; if (k >= 4) l4 = false; } }
+		if (l4) g2[0]++;
+		if (l2) g2[1]++;
+		if (m27 <= prep.z2u) g2[2]++;
 	}
 	return false;
 }
