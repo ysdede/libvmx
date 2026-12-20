@@ -847,9 +847,26 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 	mIndex = VMX_BitReverse64(mIndex);
 	nz = __lzcnt64(mIndex);
 	numZeros += nz;
-	EncodeZeros(dataAC);
-	EmitBitsAC(dataAC);
-	EncodeValue(dataAC, VMX_AC_VALUE(pos));
+	pos += nz;
+	{
+		// The pending zero run and the first value usually fit together in what the last
+		// EmitBitsAC left free (at least 57 bits), so they go out with one emit. The value is
+		// nonzero, so its code length 63 - 2 * clz is GolombLengthLut's.
+		const uint32_t v0 = (uint16_t)VMX_AC_VALUE(pos);
+		const int l0 = 63 - 2 * (int)__lzcnt(v0);
+		if (numZeros)
+		{
+			bc = 32 - __lzcnt(numZeros);
+			// BitsLeftLookup[b] is 1 << (b - 1); b is at least 57 here.
+			dataAC.Temp |= (buffer_t)1 << ((dataAC.BitsLeft - 1) & 63);
+			dataAC.BitsLeft -= bc + bc;
+			dataAC.Temp |= (buffer_t)numZeros << (dataAC.BitsLeft & 63);
+			numZeros = 0;
+			if (l0 >= dataAC.BitsLeft) EmitBitsAC(dataAC);
+		}
+		dataAC.BitsLeft -= l0;
+		dataAC.Temp |= (buffer_t)v0 << (dataAC.BitsLeft & 63);
+	}
 	pos++;
 	mIndex <<= nz;
 	mIndex <<= 1;
