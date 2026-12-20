@@ -165,6 +165,10 @@ struct VMX_FdctMatrixNeon
 	// max |r1..r7| <= zeroM and max(r0) - min(r0) <= zeroR (see VMX_AcIsZero). -1 disables it.
 	int zeroM;
 	int zeroR;
+	// A copy of kFdctRowConst. The row pass reads it through this struct, whose address the encode
+	// loop already holds, so each constant is one load. From the static table every block paid an
+	// address computation (adrp) for each of its 14 halves as well.
+	alignas(16) int16_t rowConst[7][8];
 };
 
 static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
@@ -231,6 +235,7 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 	// row 0: |s0 - s1 - s2 + s3| <= 4 R, so |y4| <= R + 1, and y1-y3 and y5-y7 stay below that.
 	prep.zeroM = T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1;
 	prep.zeroR = T > 0 ? T - 1 : -1;
+	memcpy(prep.rowConst, kFdctRowConst, sizeof(kFdctRowConst));
 }
 
 // A zero vector the compiler cannot see through, so that vabaq_s16(c, x, zero) stays one SABA
@@ -324,7 +329,8 @@ static inline int16x8_t VMX_FdctRowOut2(int16x8_t v0, int16x8_t c0, int16x8_t v1
 // row pass's share of it back to the DC.
 template <int ShiftRow, int RoundRow, bool ScaleIsShift, bool Zig = true, bool Mag = false, bool Centered = false, bool DcBias = false>
 static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
-	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const uint16_t* matrix, int16x8_t* out)
+	int16x8_t r4, int16x8_t r5, int16x8_t r6, int16x8_t r7, const uint16_t* matrix, int16x8_t* out,
+	const int16_t (*rowConst)[8] = kFdctRowConst)
 {
 	static_assert(ShiftRow == 16, "vaddhn narrows by exactly 16 bits");
 	// Row pass. After the transpose, vector c holds column c of every row.
@@ -335,13 +341,13 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantZig(int16x8_t r0, int16x8_t r1, int1
 	int16x8_t s3 = vqaddq_s16(r3, r4), d3 = vqsubq_s16(r3, r4);
 
 	const int32x4_t round = vdupq_n_s32(RoundRow);
-	const int16x8_t n = vld1q_s16(kFdctRowConst[0]);
-	const int16x8_t A = vld1q_s16(kFdctRowConst[1]);
-	const int16x8_t B = vld1q_s16(kFdctRowConst[2]);
-	const int16x8_t c1 = vld1q_s16(kFdctRowConst[3]);
-	const int16x8_t c3 = vld1q_s16(kFdctRowConst[4]);
-	const int16x8_t c5 = vld1q_s16(kFdctRowConst[5]);
-	const int16x8_t c7 = vld1q_s16(kFdctRowConst[6]);
+	const int16x8_t n = vld1q_s16(rowConst[0]);
+	const int16x8_t A = vld1q_s16(rowConst[1]);
+	const int16x8_t B = vld1q_s16(rowConst[2]);
+	const int16x8_t c1 = vld1q_s16(rowConst[3]);
+	const int16x8_t c3 = vld1q_s16(rowConst[4]);
+	const int16x8_t c5 = vld1q_s16(rowConst[5]);
+	const int16x8_t c7 = vld1q_s16(rowConst[6]);
 	int16x8_t y0, y4, y2, y6;
 	if (Centered)
 	{
@@ -746,7 +752,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 	// (16384 * 4 * 16384) >> 16 = 16384 with no rounding change, which DcBias adds back.
 	// r0 stays in -8192..8128, the range luma has, so the 16-bit sums cannot wrap.
 	if (Chroma) r[0] = vsubq_s16(r[0], vdupq_n_s16(8192));
-	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out);
+	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out, prep.rowConst);
 	return false;
 }
 
