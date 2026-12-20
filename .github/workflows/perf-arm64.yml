@@ -71,5 +71,5 @@ jobs:
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in in ha hc hl; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in in ha hb hd he hf; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
