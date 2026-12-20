@@ -28,7 +28,8 @@ jobs:
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > bld-$1.log 2>&1 || { echo "BUILD FAIL $1"; grep -m8 -E "error|Error" bld-$1.log; }; }
           git fetch -q origin +refs/heads/master:refs/remotes/origin/master && git worktree add -q ../szs origin/master
           rm -rf ../sin && cp -r ../szs ../sin && bs in $PWD/../sin/src
-          bx() { rm -rf ../sx$1 && cp -r ../szs ../sx$1 && cp exp/$1_arm.cpp ../sx$1/src/vmxcodec_arm.cpp && bs x$1 $PWD/../sx$1/src; }; bx f1; bx f2; bx f3
+          rm -rf ../sxs && cp -r ../szs ../sxs && cp exp/split_vmxcodec.cpp ../sxs/src/vmxcodec.cpp && bs xs $PWD/../sxs/src
+          nproc
           ls -d bld-* ; ls -la bld-*/vmx_nv12_bench
       - name: Photos
         run: |
@@ -45,6 +46,9 @@ jobs:
                   a = np.clip(a + 0.5, 0, 255).astype(np.uint8)
                   bgra = np.dstack([a[..., 2], a[..., 1], a[..., 0], np.full(a.shape[:2], 255, np.uint8)])
                   bgra.tofile(f[:-4] + ('_n%d' % sig) + '.bgra')
+                  if sig == 0 and f.endswith(('1015.jpg', '1036.jpg', '1050.jpg', '1074.jpg')):
+                      big = np.asarray(Image.fromarray(a).resize((3840, 2160), Image.BICUBIC))
+                      np.dstack([big[..., 2], big[..., 1], big[..., 0], np.full(big.shape[:2], 255, np.uint8)]).tofile(f[:-4] + '_4k.bgr4')
           PY
           ls photos | head -30
       - name: Profile
@@ -90,9 +94,10 @@ jobs:
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           bld-in/vmx_nv12_bench --content file:photos/p1015_n0.bgra --rc --fmt nv12 --threads 1 --iters 3 2>&1 | tail -5
-          for r in 1 2; do
-          for f in photos/*.bgra; do
-          case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
-          for fm in nv12 uyvy; do
-          for v in in xf1 xf2 xf3; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
-          done; done; done
+          for r in 1 2 3; do
+          for f in photos/*_n0.bgra; do
+          for v in in xs; do for th in 1 2 3 4; do m $v ${v}_nv12_t$th "--content file:$f --rc --fmt nv12" $th; done; done
+          done
+          for f in photos/*_4k.bgr4; do
+          for v in in xs; do for th in 2 3 4; do m $v ${v}_4k_t$th "--content file:$f --rc --fmt nv12 --4k" $th; done; done
+          done; done
