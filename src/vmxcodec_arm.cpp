@@ -1115,32 +1115,6 @@ void VMX_DecodePlaneInternal128(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_S
 	dc.Finish(s->DC, 0);
 }
 
-// Output rows of VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16 for blocks without AC coefficients. The 10-bit
-// transform does not reduce to one broadcast value (its rounding differs by row), but every row is flat
-// and only the low 12 bits of the DC matter, because dequantization is a 16-bit multiply by 16.
-struct VMX_DcRows16
-{
-	alignas(64) unsigned short rows[4096][8];
-	explicit VMX_DcRows16(short addVal)
-	{
-		alignas(64) short coeff[64] = {};
-		alignas(64) unsigned short matrix[64] = { 16 };
-		alignas(64) unsigned short dst[64];
-		for (int dc = 0; dc < 4096; dc++)
-		{
-			coeff[0] = (short)dc;
-			VMX_ZIG_INVQUANTIZE_IDCT_8X8_128_16(coeff, matrix, (BYTE*)dst, 16, addVal);
-			for (int y = 0; y < 8; y++) rows[dc][y] = dst[8 * y];
-		}
-	}
-};
-static const VMX_DcRows16& VMX_GetDcRows16(bool luma)
-{
-	static const VMX_DcRows16 chromaRows(0);
-	static const VMX_DcRows16 lumaRows(512);
-	return luma ? lumaRows : chromaRows;
-}
-
 void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_PLANE plane = *pPlane;
@@ -1164,7 +1138,6 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 	unsigned short* matrix = instance->DecodeMatrix;
 	alignas(16) unsigned short matrixT[64];
 	VMX_TransposeMatrix(matrix, matrixT);
-	const VMX_DcRows16* dcRows = matrix[0] == 16 ? &VMX_GetDcRows16(shift != 0) : nullptr;
 
 	for (int y = 0; y < height; y += 8)
 	{
@@ -1181,17 +1154,16 @@ void VMX_DecodePlaneInternal128_16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VM
 
 			dcPred = (short)(dcPred + (short)(VMX_ReadDc(dc) * (1 << dcshift)));
 
-			if (!hasAc && dcRows)
+			// A block without AC is filled by the broadcast, the rule every other decode path uses.
+			if (hasAc)
 			{
-				const unsigned short* r = dcRows->rows[(unsigned short)dcPred & 4095];
-				for (int i = 0; i < 8; i++) vst1q_u16((uint16_t*)(pDst + i * stride), vdupq_n_u16(r[i]));
-			}
-			else
-			{
-				if (!hasAc) memset(TempBlock, 0, 128);
 				TempBlock[0] = (short)dcPred;
 				if (last < kCornerCoefs) VMX_IDCT_8X8_NEON<true, true>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
 				else VMX_IDCT_8X8_NEON<true, false>(TempBlock, matrixT, (BYTE*)pDst, stride, shift);
+			}
+			else
+			{
+				VMX_BROADCAST_DC_8X8_128_16((short)dcPred, (BYTE*)pDst, stride, shift);
 			}
 
 			pDst += 16;

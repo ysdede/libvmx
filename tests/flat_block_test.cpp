@@ -122,8 +122,7 @@ void Run(const Case& c, uint64_t& stream, uint64_t& out)
 	VMX_INSTANCE* inst = VMX_Create({ kW, kH }, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709);
 	if (!inst) { std::fprintf(stderr, "create failed\n"); std::exit(2); }
 	VMX_SetThreads(inst, 1);
-	// Compare the 128-bit paths (SSE on x86, NEON on ARM). The x86 AVX2 decode rounds some
-	// flat 10-bit blocks one step differently, so it would not match the ARM output here.
+	// Run the 128-bit paths (SSE on x86, NEON on ARM).
 	inst->avx2 = 0;
 	VMX_SetQuality(inst, c.quality);
 	std::vector<BYTE> input, wire(static_cast<size_t>(kW) * kH * 16 + 65536);
@@ -166,12 +165,12 @@ Case kCases[] = {
 	{ "uyvy_q40", Fmt::UYVY, 40, 0x977016cf741f4ffaull, 0xd432a49593146583ull },
 	{ "uyvy_q85", Fmt::UYVY, 85, 0x77ec3964509a2416ull, 0x2fc30c42b9def8a3ull },
 	{ "uyvy_q100", Fmt::UYVY, 100, 0xf1cf37048c28e45aull, 0x16d1fefbc1c6a767ull },
-	{ "p216_q40", Fmt::P216, 40, 0xad325b86d6fbb423ull, 0x257c9a8d1457ff03ull },
-	{ "p216_q85", Fmt::P216, 85, 0x6245e9b5b864d152ull, 0xf2f53e20ec18df83ull },
-	{ "p216_q100", Fmt::P216, 100, 0x879cb5445145edfdull, 0xd2b9767d6252c203ull },
-	{ "pa16_q40", Fmt::PA16, 40, 0x7143f474fa9a90e2ull, 0x68baf1c06441a983ull },
-	{ "pa16_q85", Fmt::PA16, 85, 0xa53a96fe927ef9ebull, 0x5223ba2967e92183ull },
-	{ "pa16_q100", Fmt::PA16, 100, 0x120f2b0629ae13f1ull, 0x42eb0ea2cca5d283ull },
+	{ "p216_q40", Fmt::P216, 40, 0xad325b86d6fbb423ull, 0x63c00ac30aa83183ull },
+	{ "p216_q85", Fmt::P216, 85, 0x6245e9b5b864d152ull, 0x544bda37bb166d83ull },
+	{ "p216_q100", Fmt::P216, 100, 0x879cb5445145edfdull, 0xf7e3c64875137983ull },
+	{ "pa16_q40", Fmt::PA16, 40, 0x7143f474fa9a90e2ull, 0x7025477bc60fdd83ull },
+	{ "pa16_q85", Fmt::PA16, 85, 0xa53a96fe927ef9ebull, 0x51f8309aa070b383ull },
+	{ "pa16_q100", Fmt::PA16, 100, 0x120f2b0629ae13f1ull, 0x6ca17068e6890983ull },
 };
 
 } // namespace
