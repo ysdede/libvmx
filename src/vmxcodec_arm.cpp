@@ -25,6 +25,7 @@
 #include "pch.h"
 #include "vmxcodec_arm.h"
 #include <cstring>
+#include <type_traits>
 #if defined(ARM64)
 
 
@@ -617,8 +618,6 @@ static inline uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int1
 	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
 }
 
-// Value at zigzag position p (a pointer that walks TempBlock in zigzag positions).
-#define VMX_ZZ(p) TempBlock[kZzStore[(p) - TempBlock]]
 
 // Nonzero bitmap in zigzag order of an unzigzagged block, DC bit cleared.
 // zzStore and bitWeight: kZzStore and the weights 1, 2, 4 .. 128 twice, or null for the tables.
@@ -818,16 +817,31 @@ static VMX_FORCEINLINE int VMX_FlatBlockKey16(const BYTE* src, int stride)
 	return diff ? -1 : (int)(first & 0xFFFF);
 }
 
+// Position helpers for VMX_EncodeAcValues: an index into zzStore for a natural block, a pointer
+// into TempBlock for one already in zigzag order.
+static VMX_FORCEINLINE short VMX_AcValue(const short* block, const uint8_t* zz, size_t i) { return block[zz[i]]; }
+static VMX_FORCEINLINE short VMX_AcValue(const short*, const uint8_t*, const short* p) { return *p; }
+template <bool Natural> static VMX_FORCEINLINE typename std::conditional<Natural, size_t, short*>::type VMX_AcStart(short* block);
+template <> VMX_FORCEINLINE size_t VMX_AcStart<true>(short*) { return 0; }
+template <> VMX_FORCEINLINE short* VMX_AcStart<false>(short* block) { return block; }
+static VMX_FORCEINLINE short* VMX_AcEnd(short* block, size_t i) { return block + i; }
+static VMX_FORCEINLINE short* VMX_AcEnd(short*, short* p) { return p; }
+
 // Write the AC values of one block whose nonzero bitmap (zigzag order, DC bit clear) is mIndex.
-// Natural: TempBlock is in row pass order and is read through kZzStore; else in zigzag order.
+// Natural: TempBlock is in row pass order and is read through zzStore; else in zigzag order.
 // Returns the position after the last value written.
 template <bool Natural>
-static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex)
+static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_t& numZeros, short* TempBlock, uint64_t mIndex,
+	const uint8_t* zzStore = kZzStore)
 {
-#define VMX_AC_VALUE(p) (Natural ? VMX_ZZ(p) : *(p))
+	// A zigzag block is walked with a pointer, which folds into post-increment loads. A natural
+	// block is walked by zigzag position instead: the pointer would need a subtract and a shift
+	// per value to find its zzStore entry.
+	using Pos = typename std::conditional<Natural, size_t, short*>::type;
+#define VMX_AC_VALUE(p) VMX_AcValue(TempBlock, zzStore, (p))
 	uint64_t nz;
 	uint32_t bc;
-	short* pos = TempBlock;
+	Pos pos = VMX_AcStart<Natural>(TempBlock);
 
 	// Walk the bitmap from the top so each run is a single clz.
 	mIndex = VMX_BitReverse64(mIndex);
@@ -876,7 +890,7 @@ static VMX_FORCEINLINE short* VMX_EncodeAcValues(VMX_SLICE_DATA& dataAC, uint32_
 		EmitBitsAC(dataAC);
 	}
 #undef VMX_AC_VALUE
-	return pos;
+	return VMX_AcEnd(TempBlock, pos);
 }
 
 // Nonzero AC count above which a block is zigzagged in registers before the entropy pass.
@@ -1035,7 +1049,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				_mm_store_si128((__m128i*) & TempBlock[40], a5);
 				_mm_store_si128((__m128i*) & TempBlock[48], a6);
 				_mm_store_si128((__m128i*) & TempBlock[56], a7);
-				pos = VMX_EncodeAcValues<true>(dataAC, numZeros, TempBlock, mIndex);
+				pos = VMX_EncodeAcValues<true>(dataAC, numZeros, TempBlock, mIndex, fdctMatrix.zzStore);
 			}
 			end = TempBlock + 64;
 			numZeros = end - pos;
