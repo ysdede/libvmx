@@ -94,10 +94,16 @@ jobs:
         run: |
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           bld-in/vmx_nv12_bench --content file:photos/p1015_n0.bgra --rc --fmt nv12 --threads 1 --iters 3 2>&1 | tail -5
+          m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 101); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
+          for hg in 1 2; do
+          pids=""; for c in $(seq 4 -1 $((5-hg))); do taskset -c $((c-1)) sh -c 'while :; do :; done' & pids="$pids $!"; done
+          echo "hogs $hg on:$pids"
           for r in 1 2 3; do
           for f in photos/*_n0.bgra; do
-          for v in in xs; do for th in 1 2 3 4; do m $v ${v}_nv12_t$th "--content file:$f --rc --fmt nv12" $th; done; done
+          for v in in xs; do m $v ${v}_nv12_h${hg} "--content file:$f --rc --fmt nv12" 4; done
           done
           for f in photos/*_4k.bgr4; do
-          for v in in xs; do for th in 2 3 4; do m $v ${v}_4k_t$th "--content file:$f --rc --fmt nv12 --4k" $th; done; done
+          for v in in xs; do m $v ${v}_4k_h${hg} "--content file:$f --rc --fmt nv12 --4k" 4; done
           done; done
+          kill $pids; sleep 1
+          done
