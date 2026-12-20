@@ -194,6 +194,8 @@ struct VMX_FdctMatrixNeon
 	alignas(16) uint8_t zigzag[16][16];
 	alignas(16) uint8_t zzStore[64];
 	alignas(16) uint8_t bitWeight[16];
+	// And of kFdctRowHalf, for the half row pass.
+	alignas(16) int16_t rowHalf[7][8];
 };
 
 static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
@@ -292,6 +294,7 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 	prep.zeroM = T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1;
 	prep.zeroR = T > 0 ? T - 1 : -1;
 	memcpy(prep.rowConst, kFdctRowConst, sizeof(kFdctRowConst));
+	memcpy(prep.rowHalf, kFdctRowHalf, sizeof(kFdctRowHalf));
 	memcpy(prep.zigzag, kZigZag, sizeof(kZigZag));
 	memcpy(prep.zzStore, kZzStore, sizeof(kZzStore));
 	for (int i = 0; i < 16; i++) prep.bitWeight[i] = (uint8_t)(1 << (i & 7));
@@ -783,7 +786,7 @@ static VMX_FORCEINLINE bool VMX_AcIsZero(const int16x8_t* r, const VMX_FdctMatri
 // outputs come out as [y0|y4], [y2|y6], [y1|y3] and [y5|y7]. The sums are the full pass's.
 template <bool ScaleIsShift, bool DcBias>
 static VMX_FORCEINLINE void VMX_FdctRowQuantHalf(int16x8_t r0, int16x8_t r1, int16x8_t r2, int16x8_t r3,
-	const uint16_t* mh, int16x8_t* out)
+	const uint16_t* mh, int16x8_t* out, const int16_t (*rowHalf)[8] = kFdctRowHalf)
 {
 	const int16x8_t t0 = vtrn1q_s16(r0, r1), t1 = vtrn2q_s16(r0, r1);
 	const int16x8_t t2 = vtrn1q_s16(r2, r3), t3 = vtrn2q_s16(r2, r3);
@@ -800,10 +803,10 @@ static VMX_FORCEINLINE void VMX_FdctRowQuantHalf(int16x8_t r0, int16x8_t r1, int
 	const int16x8_t e01 = vaddq_s16(s01, s32), f01 = vsubq_s16(s01, s32);
 
 	const int32x4_t round = vdupq_n_s32(RND_FRW_ROW);
-	const int16x8_t N = vld1q_s16(kFdctRowHalf[0]);
-	const int16x8_t AB = vld1q_s16(kFdctRowHalf[1]), BA = vld1q_s16(kFdctRowHalf[2]);
-	const int16x8_t K13 = vld1q_s16(kFdctRowHalf[3]), K75 = vld1q_s16(kFdctRowHalf[4]);
-	const int16x8_t K37 = vld1q_s16(kFdctRowHalf[5]), K51 = vld1q_s16(kFdctRowHalf[6]);
+	const int16x8_t N = vld1q_s16(rowHalf[0]);
+	const int16x8_t AB = vld1q_s16(rowHalf[1]), BA = vld1q_s16(rowHalf[2]);
+	const int16x8_t K13 = vld1q_s16(rowHalf[3]), K75 = vld1q_s16(rowHalf[4]);
+	const int16x8_t K37 = vld1q_s16(rowHalf[5]), K51 = vld1q_s16(rowHalf[6]);
 
 	const int32x4_t p0 = vaddq_s32(vmull_s16(vget_low_s16(e01), vget_low_s16(N)), round);
 	const int32x4_t p1 = vmull_high_s16(e01, N);
@@ -885,7 +888,7 @@ static VMX_FORCEINLINE bool VMX_FdctEncode8(const BYTE* src, int stride, const V
 	if (Mag && (Centered || Chroma) && tryHalf && VMX_RowsHighZero(r, prep))
 	{
 		halfHit = true;
-		VMX_FdctRowQuantHalf<ScaleIsShift, Chroma>(r[0], r[1], r[2], r[3], prep.mh, out);
+		VMX_FdctRowQuantHalf<ScaleIsShift, Chroma>(r[0], r[1], r[2], r[3], prep.mh, out, prep.rowHalf);
 		return false;
 	}
 	VMX_FdctRowQuantZig<SHIFT_FRW_ROW, RND_FRW_ROW, ScaleIsShift, false, Mag, Centered || Chroma, Chroma>(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], prep.m, out, prep.rowConst);
