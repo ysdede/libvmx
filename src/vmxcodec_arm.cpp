@@ -154,6 +154,10 @@ static inline void VMX_Transpose8x8(int16x8_t& r0, int16x8_t& r1, int16x8_t& r2,
 // When every scale is such a value, the third row holds the shift count
 // n - 16 (or -16 for 0) so the kernel can use one shift instead of a
 // multiply-high.
+// Zigzag position -> index of that coefficient in the unzigzagged row pass output
+// (vector c = column c, lane r = row r, so index c * 8 + r).
+alignas(16) static const uint8_t kZzStore[64] = { 0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63 };
+
 struct VMX_FdctMatrixNeon
 {
 	alignas(16) uint16_t m[192];
@@ -169,6 +173,10 @@ struct VMX_FdctMatrixNeon
 	// loop already holds, so each constant is one load. From the static table every block paid an
 	// address computation (adrp) for each of its 14 halves as well.
 	alignas(16) int16_t rowConst[7][8];
+	// Copies of kZigZag and kZzStore, and the bit weights 1, 2, 4 .. 128 twice, for the same reason.
+	alignas(16) uint8_t zigzag[16][16];
+	alignas(16) uint8_t zzStore[64];
+	alignas(16) uint8_t bitWeight[16];
 };
 
 static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_FdctMatrixNeon& prep)
@@ -236,6 +244,9 @@ static inline void VMX_PrepareFdctMatrixNeon(const unsigned short* matrix, VMX_F
 	prep.zeroM = T > 0 ? (int)(((int64_t)T * 65536 - 1) / 181800) : -1;
 	prep.zeroR = T > 0 ? T - 1 : -1;
 	memcpy(prep.rowConst, kFdctRowConst, sizeof(kFdctRowConst));
+	memcpy(prep.zigzag, kZigZag, sizeof(kZigZag));
+	memcpy(prep.zzStore, kZzStore, sizeof(kZzStore));
+	for (int i = 0; i < 16; i++) prep.bitWeight[i] = (uint8_t)(1 << (i & 7));
 }
 
 // A zero vector the compiler cannot see through, so that vabaq_s16(c, x, zero) stays one SABA
@@ -302,14 +313,14 @@ static inline int16x8_t VMX_FdctRowOut(int16x8_t v0, int16x8_t c0, int16x8_t v1,
 #endif
 // Reorder a block from the row pass layout (index column * 8 + row) to zigzag order.
 static inline void VMX_ZigzagBlock(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
-	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7, int16x8_t* out)
+	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7, int16x8_t* out, const uint8_t (*zigzag)[16] = kZigZag)
 {
 	int8x16x4_t lo = { { vreinterpretq_s8_s16(y0), vreinterpretq_s8_s16(y1), vreinterpretq_s8_s16(y2), vreinterpretq_s8_s16(y3) } };
 	int8x16x4_t hi = { { vreinterpretq_s8_s16(y4), vreinterpretq_s8_s16(y5), vreinterpretq_s8_s16(y6), vreinterpretq_s8_s16(y7) } };
-	out[0] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[0])));
+	out[0] = vreinterpretq_s16_s8(vqtbl4q_s8(lo, vld1q_u8(zigzag[0])));
 	for (int i = 1; i < 7; i++)
-		out[i] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(kZigZag[i])), hi, vld1q_u8(kZigZag[i + 8])));
-	out[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(kZigZag[15])));
+		out[i] = vreinterpretq_s16_s8(vqtbx4q_s8(vqtbl4q_s8(lo, vld1q_u8(zigzag[i])), hi, vld1q_u8(zigzag[i + 8])));
+	out[7] = vreinterpretq_s16_s8(vqtbl4q_s8(hi, vld1q_u8(zigzag[15])));
 }
 
 // Two-term row output: (c0*v0 +/- c1*v1 + round) >> 16.
@@ -606,24 +617,23 @@ static inline uint64_t VMX_AcMask(int16x8_t a0, int16x8_t a1, int16x8_t a2, int1
 	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
 }
 
-// Zigzag position -> index of that coefficient in the unzigzagged row pass output
-// (vector c = column c, lane r = row r, so index c * 8 + r).
-alignas(16) static const uint8_t kZzStore[64] = { 0, 8, 1, 2, 9, 16, 24, 17, 10, 3, 4, 11, 18, 25, 32, 40, 33, 26, 19, 12, 5, 6, 13, 20, 27, 34, 41, 48, 56, 49, 42, 35, 28, 21, 14, 7, 15, 22, 29, 36, 43, 50, 57, 58, 51, 44, 37, 30, 23, 31, 38, 45, 52, 59, 60, 53, 46, 39, 47, 54, 61, 62, 55, 63 };
 // Value at zigzag position p (a pointer that walks TempBlock in zigzag positions).
 #define VMX_ZZ(p) TempBlock[kZzStore[(p) - TempBlock]]
 
 // Nonzero bitmap in zigzag order of an unzigzagged block, DC bit cleared.
+// zzStore and bitWeight: kZzStore and the weights 1, 2, 4 .. 128 twice, or null for the tables.
 static inline uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
-	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7)
+	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7, const uint8_t* zzStore = nullptr, const uint8_t* bitWeight = nullptr)
 {
-	const uint8x16_t w = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+	const uint8x16_t w = bitWeight ? vld1q_u8(bitWeight) : vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL));
+	if (!zzStore) zzStore = kZzStore;
 #define VMX_NB(a, b) vuzp1q_u8(vreinterpretq_u8_u16(vtstq_s16(a, a)), vreinterpretq_u8_u16(vtstq_s16(b, b)))
 	const uint8x16x4_t nb = { { VMX_NB(y0, y1), VMX_NB(y2, y3), VMX_NB(y4, y5), VMX_NB(y6, y7) } };
 #undef VMX_NB
-	uint8x16_t z0 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore)), w);
-	uint8x16_t z1 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 16)), w);
-	uint8x16_t z2 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 32)), w);
-	uint8x16_t z3 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(kZzStore + 48)), w);
+	uint8x16_t z0 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(zzStore)), w);
+	uint8x16_t z1 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(zzStore + 16)), w);
+	uint8x16_t z2 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(zzStore + 32)), w);
+	uint8x16_t z3 = vandq_u8(vqtbl4q_u8(nb, vld1q_u8(zzStore + 48)), w);
 	uint8x16_t v = vpaddq_u8(vpaddq_u8(z0, z1), vpaddq_u8(z2, z3));
 	v = vpaddq_u8(v, v);
 	return vgetq_lane_u64(vreinterpretq_u64_u8(v), 0) & ~1ULL;
@@ -631,11 +641,11 @@ static inline uint64_t VMX_AcMaskNat(int16x8_t y0, int16x8_t y1, int16x8_t y2, i
 
 // Same from the 2 * |q| + (q >= 0) values of VMX_FdctQuantMag: nonzero where the value is above 1.
 static inline uint64_t VMX_AcMaskMag(int16x8_t y0, int16x8_t y1, int16x8_t y2, int16x8_t y3,
-	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7)
+	int16x8_t y4, int16x8_t y5, int16x8_t y6, int16x8_t y7, const uint8_t* zzStore = nullptr, const uint8_t* bitWeight = nullptr)
 {
 	const int16x8_t hiBits = vdupq_n_s16(-2);
 	return VMX_AcMaskNat(vandq_s16(y0, hiBits), vandq_s16(y1, hiBits), vandq_s16(y2, hiBits), vandq_s16(y3, hiBits),
-		vandq_s16(y4, hiBits), vandq_s16(y5, hiBits), vandq_s16(y6, hiBits), vandq_s16(y7, hiBits));
+		vandq_s16(y4, hiBits), vandq_s16(y5, hiBits), vandq_s16(y6, hiBits), vandq_s16(y7, hiBits), zzStore, bitWeight);
 }
 
 static inline uint64_t VMX_BitReverse64(uint64_t v)
@@ -966,13 +976,13 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 				const int v0 = (uint16_t)_mm_extract_epi16(a0, 0);
 				dc = (short)((v0 & 1) ? (v0 >> 1) : -(v0 >> 1));
 				mIndex = VMX_AcMaskMag(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
-					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
+					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), fdctMatrix.zzStore, fdctMatrix.bitWeight);
 			}
 			else
 			{
 				dc = _mm_extract_epi16(a0, 0);
 				mIndex = VMX_AcMaskNat(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
-					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7));
+					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), fdctMatrix.zzStore, fdctMatrix.bitWeight);
 			}
 			}
 			dc += dcround;
@@ -1011,7 +1021,7 @@ static VMX_ARM_NOINLINE void VMX_EncodePlane8Blocks(VMX_INSTANCE* instance, VMX_
 			{
 				int16x8_t z[8];
 				VMX_ZigzagBlock(vreinterpretq_s16_m128i(a0), vreinterpretq_s16_m128i(a1), vreinterpretq_s16_m128i(a2), vreinterpretq_s16_m128i(a3),
-					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z);
+					vreinterpretq_s16_m128i(a4), vreinterpretq_s16_m128i(a5), vreinterpretq_s16_m128i(a6), vreinterpretq_s16_m128i(a7), z, fdctMatrix.zigzag);
 				for (int i = 0; i < 8; i++) vst1q_s16(TempBlock + 8 * i, z[i]);
 				pos = VMX_EncodeAcValues<false>(dataAC, numZeros, TempBlock, mIndex);
 			}
