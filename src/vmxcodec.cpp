@@ -28,6 +28,9 @@
 #include <vector>
 #include "thread_tasks.h"
 #include <thread>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sched.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -239,6 +242,23 @@ static int VMX_CalculateBitrate(int targetMbps, bool min)
 	return (int)t;
 }
 
+//How many CPUs this process may run on. hardware_concurrency() counts the CPUs that are online, which
+//includes ones a cpuset or an affinity mask keeps the process off (containers, Android background work).
+static int VMX_RunnableCpuCount()
+{
+#if defined(__linux__) || defined(__ANDROID__)
+	cpu_set_t set;
+	CPU_ZERO(&set);
+	if (sched_getaffinity(0, sizeof(set), &set) == 0)
+	{
+		const int n = CPU_COUNT(&set);
+		if (n >= 1) return n;
+	}
+#endif
+	const unsigned n = std::thread::hardware_concurrency();
+	return n > 0 ? static_cast<int>(n) : 1;
+}
+
 VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_COLORSPACE colorSpace)
 {
 	if (dimensions.width < VMX_MIN_WIDTH) return NULL;
@@ -331,6 +351,19 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 			instance->Threads = 8;
 		}
 	}	
+
+	const int runnable = VMX_RunnableCpuCount();
+#if defined(ARM64) || defined(__ANDROID__)
+	//The table's counts assume desktop cores: 2 threads at 720p and 1080p leave most of a phone or an ARM
+	//board idle and miss frames. Slices are handed out one at a time, so little cores help without holding
+	//the frame back. Use one thread per core, up to 8.
+	if (dimensions.height >= 720 && dimensions.height < 4320 && runnable > instance->Threads)
+		instance->Threads = runnable < 8 ? runnable : 8;
+#endif
+	//Never fan out to more CPUs than this process may run on: the frame waits for its slowest task, and
+	//tasks beyond that number only wait for a core. The bitstream does not depend on the count.
+	if (instance->Threads > runnable) instance->Threads = runnable;
+	if (instance->Threads < 1) instance->Threads = 1;
 
 	//instance->Threads = 1;
 	instance->Tasks = CreateTasks(instance->Threads);

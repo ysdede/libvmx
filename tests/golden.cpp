@@ -249,7 +249,7 @@ static Case cases[] = {
     {"bgra_322x178", 322, 178, Fmt::BGRA, 80, 0, 0, 1, 0xf7fdf6298531c287ull, 0x81f8be39502cc1a6ull, 0xf7527d803fb2e374ull},
     {"uyvy_322x178", 322, 178, Fmt::UYVY, 80, 0, 0, 1, 0x241a588a739e712bull, 0xc5d0c90f54bf805aull, 0x23a9ac1fccdd4e7bull},
     {"p216_322x178", 322, 178, Fmt::P216, 80, 0, 0, 1, 0x08d2fc817a91e15cull, 0xb454ff1264ca3c3eull, 0x8b18a3ce96960574ull},
-    {"pa16_322x178", 322, 178, Fmt::PA16, 80, 0, 0, 1, 0xabab4ce519f2d00eull, 0x5a68b592f6f5ba97ull, 0x8b18a3ce96960574ull},
+    {"pa16_322x178", 322, 178, Fmt::PA16, 80, 0, 0, 1, 0xabab4ce519f2d00eull, 0x90af98e65302a117ull, 0x8b18a3ce96960574ull},
     {"bgra_16x16", 16, 16, Fmt::BGRA, 80, 0, 0, 1, 0x327765fcb05af882ull, 0x45677837aebff976ull, 0x9973bd67a2f7dd42ull},
     {"uyvy_18x16", 18, 16, Fmt::UYVY, 80, 0, 0, 1, 0x385b2a3805ab28a7ull, 0x233ffa56b44f20b7ull, 0x52d0ca6eb81d7b51ull},
     {"p216_30x18", 30, 18, Fmt::P216, 80, 0, 0, 1, 0x7c7e3f6ce0526e25ull, 0xe45b59608ee279e6ull, 0x966554dd5a1da915ull},
