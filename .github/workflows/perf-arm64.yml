@@ -26,10 +26,9 @@ jobs:
           lscpu | grep -iE 'model name|vendor|cpu\(s\)|mhz|L2|L3' ; cat /proc/cpuinfo | grep -m2 -E 'CPU part|CPU implementer'
           b() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$PWD/src -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$2" > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > /dev/null 2>&1; }
-          git fetch -q origin +refs/heads/master:refs/remotes/origin/master +refs/heads/perf/enc8-half-rows:refs/remotes/origin/hr +refs/heads/perf/enc8-row-consts:refs/remotes/origin/rcb && git worktree add -q ../szs origin/master && git worktree add -q ../shr origin/hr && git worktree add -q ../sdc origin/rcb
-          bs zs $PWD/../szs/src
-          rm -rf ../sin && cp -r ../szs ../sin && bs in $PWD/../sin/src; bs hr $PWD/../shr/src; bs dc $PWD/../sdc/src
-          bx() { rm -rf ../sx$1 && cp -r ../sdc ../sx$1 && cp exp/$1_arm.cpp ../sx$1/src/vmxcodec_arm.cpp && bs x$1 $PWD/../sx$1/src; }; bx ixh; bx af
+          git fetch -q origin +refs/heads/master:refs/remotes/origin/master && git worktree add -q ../szs origin/master
+          rm -rf ../sin && cp -r ../szs ../sin && bs in $PWD/../sin/src
+          bx() { rm -rf ../sx$1 && cp -r ../szs ../sx$1 && cp exp/$1_arm.cpp ../sx$1/src/vmxcodec_arm.cpp && bs x$1 $PWD/../sx$1/src; }; bx f1; bx f2; bx f3
           ls -d bld-*
       - name: Photos
         run: |
@@ -94,5 +93,5 @@ jobs:
           for f in photos/*.bgra; do
           case $f in cam) a="--content camera --rc";; *) a="--content file:$f --rc";; esac
           for fm in nv12 uyvy; do
-          for v in dc xixh xaf; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
+          for v in in xf1 xf2 xf3; do m $v ${v}_${fm}1 "$a --fmt $fm" 1; m $v ${v}_${fm} "$a --fmt $fm" 4; done
           done; done; done
