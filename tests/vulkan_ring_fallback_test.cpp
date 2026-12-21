@@ -56,7 +56,9 @@ void ForceOverflow(VMX_VulkanEncodeRing* ring, int slot)
 {
 	RingSlot& s = ring->slots[slot];
 	vkWaitForFences(ring->ctx->device, 1, &s.fence, VK_TRUE, UINT64_MAX);
+	InvalidateBuf(ring->ctx->device, s.lensHostBuf);
 	static_cast<uint32_t*>(s.lensHostBuf.mapped)[2u * ring->sliceCount] = 1u;
+	FlushBuf(ring->ctx->device, s.lensHostBuf);
 }
 
 bool Same(const char* what, const BYTE* got, int gotLen, const std::vector<BYTE>& ref)
@@ -70,6 +72,22 @@ bool Same(const char* what, const BYTE* got, int gotLen, const std::vector<BYTE>
 
 int main()
 {
+	// Check non-coherent readback even on desktops where all mappings are coherent.
+	// DC slices start at 0, 256, 512. AC slices start at 768, 1280, 1792.
+	GpuBuf readback{};
+	readback.size = 2304;
+	const uint32_t lens[] = { 1, 321, 0, 65, 129, 512 };
+	const auto ranges = SliceStreamRanges(64, readback, 3, 256, 512, lens);
+	if (ranges.size() != 5 ||
+	    ranges[0].offset != 0 || ranges[0].size != 64 ||
+	    ranges[1].offset != 512 || ranges[1].size != 192 ||
+	    ranges[2].offset != 768 || ranges[2].size != 384 ||
+	    ranges[3].offset != 1280 || ranges[3].size != 128 ||
+	    ranges[4].offset != 1792 || ranges[4].size != VK_WHOLE_SIZE)
+	{
+		printf("FAIL: incorrect DC/AC slice invalidation ranges\n");
+		return 1;
+	}
 	VMX_VulkanContext* vk = VMX_VulkanCreateStandalone();
 	if (!vk) { printf("SKIP: no Vulkan compute device available\n"); return 0; }
 	if (!VMX_VulkanGetGpuEntropy(vk))
@@ -235,6 +253,79 @@ int main()
 		ok &= ok3;
 	}
 
+	// Exercise CPU overflow recovery for both chroma orders and all NV staging modes.
+	for (int order = 0; order < 2; ++order)
+	{
+		const uint32_t sy = w + 16, suv = w + 32, uv = sy * h + 16;
+		const size_t bytes = uv + static_cast<size_t>(suv) * (h / 2);
+		std::vector<BYTE> input(bytes, 0xA5);
+		for (int y = 0; y < h; ++y)
+			for (int x = 0; x < w; ++x) input[y * sy + x] = frameA[(y * w + x) * 4];
+		for (int y = 0; y < h / 2; ++y)
+			for (int x = 0; x < w; ++x) input[uv + y * suv + x] = frameA[(y * w + x) * 4 + 1];
+		VMX_INSTANCE* ref = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_SetEncodingParameters(ref, 0, 0, 10, 0);
+		VMX_SetQuality(ref, 85);
+		VMX_ERR err = order ? VMX_EncodeNV21(ref, input.data(), sy, input.data() + uv, suv, 0)
+		                    : VMX_EncodeNV12(ref, input.data(), sy, input.data() + uv, suv, 0);
+		std::vector<BYTE> expected(maxStream);
+		int n = err == VMX_ERR_OK ? VMX_SaveTo(ref, expected.data(), maxStream) : 0;
+		expected.resize(n > 0 ? n : 0);
+		VMX_Destroy(ref);
+		VMX_INSTANCE* enc = VMX_Create({ w, h }, VMX_PROFILE_OMT_SQ, VMX_COLORSPACE_BT709);
+		VMX_SetEncodingParameters(enc, 0, 0, 10, 0);
+		VMX_SetQuality(enc, 85);
+		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, enc, false, 2, true);
+		VkDevice dev = VMX_VulkanGetDevice(vk);
+		VkBuffer stage = VK_NULL_HANDLE, device = VK_NULL_HANDLE;
+		VkDeviceMemory sm = VK_NULL_HANDLE, dm = VK_NULL_HANDLE;
+		bool good = n > 0 && ring &&
+			VMX_VulkanCreateBuffer(vk, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &stage, &sm) &&
+			VMX_VulkanCreateBuffer(vk, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &device, &dm);
+		if (good)
+		{
+			void* ptr = nullptr;
+			good = vkMapMemory(dev, sm, 0, bytes, 0, &ptr) == VK_SUCCESS;
+			if (good)
+			{
+				memcpy(ptr, input.data(), bytes);
+				vkUnmapMemory(dev, sm);
+				good = VMX_VulkanCopyBufferSync(vk, stage, device, bytes);
+			}
+			for (int mode = 0; good && mode < 4; ++mode)
+			{
+				// mode 0: device buffer -> RingReadbackCompactBlocks
+				// mode 1: copied host pixels (ReBAR -> RingReadbackCompactBlocks; non-ReBAR -> host re-encode)
+				// mode 2: mapped host pixels (ReBAR -> RingReadbackCompactBlocks; non-ReBAR -> host re-encode)
+				// mode 3: mapped host pixels forcing unified-memory host re-encode path even on discrete ReBAR GPUs
+				const bool savedIntegrated = vk->isIntegratedGpu;
+				if (mode >= 2)
+				{
+					BYTE* mapped = VMX_VulkanEncodeRingMapHostInput(ring, 0);
+					if (!mapped) { good = false; break; }
+					memcpy(mapped, input.data(), bytes);
+				}
+				good = mode == 0
+					? VMX_VulkanEncodeRingSubmitNV12DeviceBuffer(ring, enc, 0, device, sy, suv, uv, order != 0)
+					: VMX_VulkanEncodeRingSubmitNV12Host(ring, enc, 0, mode == 1 ? input.data() : nullptr, sy, suv, uv, order != 0);
+				if (!good) break;
+				ForceOverflow(ring, 0);
+				if (mode == 3) vk->isIntegratedGpu = true;
+				VMX_VulkanTiming tm{};
+				int len = VMX_VulkanEncodeRingWait(ring, enc, 0, out.data(), maxStream, nullptr, &tm);
+				vk->isIntegratedGpu = savedIntegrated;
+				good = Same("NV overflow", out.data(), len, expected) && !tm.gpuEntropy;
+			}
+		}
+		if (ring) VMX_VulkanDestroyEncodeRing(ring);
+		if (device) vkDestroyBuffer(dev, device, nullptr);
+		if (dm) vkFreeMemory(dev, dm, nullptr);
+		if (stage) vkDestroyBuffer(dev, stage, nullptr);
+		if (sm) vkFreeMemory(dev, sm, nullptr);
+		VMX_Destroy(enc);
+		printf("%s RingFallback_%s (device, copied and mapped input)\n", good ? "PASS" : "FAIL", order ? "NV21" : "NV12");
+		ok &= good;
+	}
 	VMX_VulkanDestroy(vk);
 	return ok ? 0 : 1;
 }

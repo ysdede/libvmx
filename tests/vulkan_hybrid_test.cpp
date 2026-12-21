@@ -252,6 +252,22 @@ static bool VerifyCase(VMX_VulkanContext* vk, const CaseSpec& tc)
 	return true;
 }
 
+static void* MapBenchmarkStage(VMX_VulkanContext* vk, VkDeviceSize bytes, VkBuffer* buf, VkDeviceMemory* mem)
+{
+	// Some integrated GPUs expose cached memory only on non-coherent heaps.
+	constexpr auto usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	constexpr auto props = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	void* mapped = nullptr;
+	if ((!VMX_VulkanCreateBuffer(vk, bytes, usage, props | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, buf, mem) &&
+	     !VMX_VulkanCreateBuffer(vk, bytes, usage, props, buf, mem)) ||
+	    vkMapMemory(VMX_VulkanGetDevice(vk), *mem, 0, bytes, 0, &mapped) != VK_SUCCESS)
+	{
+		fprintf(stderr, "FAIL: cannot allocate or map benchmark staging buffer\n");
+		std::exit(EXIT_FAILURE);
+	}
+	return mapped;
+}
+
 static void BenchRes(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, int threads, int iters)
 {
 	const size_t imgBytes = static_cast<size_t>(w) * h * 4u;
@@ -277,12 +293,7 @@ static void BenchRes(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, int thr
 	                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devIn, &mDevIn);
 	VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 	                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devOut, &mDevOut);
-	VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-	                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-	                       &hostStage, &mHostStage);
-
-	void* hostPtr = nullptr;
-	vkMapMemory(dev, mHostStage, 0, imgBytes, 0, &hostPtr);
+	void* hostPtr = MapBenchmarkStage(vk, imgBytes, &hostStage, &mHostStage);
 	memcpy(hostPtr, src.data(), imgBytes);
 	VMX_VulkanCopyBufferSync(vk, hostStage, devIn, imgBytes);
 
@@ -472,6 +483,48 @@ static bool VerifyNV12Case(VMX_VulkanContext* vk, const Nv12CaseSpec& tc)
 		printf("PASS %-32s %dx%d stream=%d B (0 bit diffs, %s)\n", tc.name, tc.w, tc.h, cpuLen, tc.nv21 ? "NV21" : "NV12");
 	}
 
+	if (VMX_VulkanGetGpuEntropy(vk))
+	{
+		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, gpuEnc, false, 2, true);
+		if (!ring) ok = false;
+		else
+		{
+			// A small chroma offset must not hide a luma plane that exceeds the mapped slot.
+			if (VMX_VulkanEncodeRingSubmitNV12Host(ring, gpuEnc, 0, nullptr, UINT32_MAX, strideUV, uvOffset, tc.nv21))
+			{
+				printf("FAIL [%s]: accepted invalid mapped luma stride\n", tc.name);
+				ok = false;
+			}
+			// Keep device and copied inputs in flight together, then reuse slot 0 for mapped input.
+			auto checkSlot = [&](int slot, const char* mode) {
+				VMX_VulkanTiming timing{};
+				int len = VMX_VulkanEncodeRingWait(ring, gpuEnc, slot, gpuStream.data(), maxStream, nullptr, &timing);
+				if (len != cpuLen || len <= 0 || memcmp(cpuStream.data(), gpuStream.data(), len) != 0 || !timing.gpuEntropy)
+				{
+					printf("FAIL [%s]: NV ring %s len=%d expected=%d\n", tc.name, mode, len, cpuLen);
+					ok = false;
+				}
+			};
+			// SaveTo adjusts quality after each frame. Match the single-frame reference.
+			VMX_SetQuality(gpuEnc, tc.quality);
+			bool device = VMX_VulkanEncodeRingSubmitNV12DeviceBuffer(ring, gpuEnc, 0, devBuf, strideY, strideUV, uvOffset, tc.nv21);
+			bool copied = VMX_VulkanEncodeRingSubmitNV12Host(ring, gpuEnc, 1, nv12.data(), strideY, strideUV, uvOffset, tc.nv21);
+			if (device) checkSlot(0, "device");
+			if (copied) checkSlot(1, "copied");
+			VMX_SetQuality(gpuEnc, tc.quality);
+			BYTE* mapped = VMX_VulkanEncodeRingMapHostInput(ring, 0);
+			bool fits = mapped && allocBytes <= static_cast<size_t>(tc.w) * tc.h * 4u;
+			if (fits) memcpy(mapped, nv12.data(), allocBytes);
+			bool direct = fits && VMX_VulkanEncodeRingSubmitNV12Host(ring, gpuEnc, 0, nullptr, strideY, strideUV, uvOffset, tc.nv21);
+			if (direct) checkSlot(0, "mapped");
+			if (!device || !copied || !direct)
+			{
+				printf("FAIL [%s]: NV ring submit device=%d copied=%d mapped=%d\n", tc.name, device, copied, direct);
+				ok = false;
+			}
+			VMX_VulkanDestroyEncodeRing(ring);
+		}
+	}
 	vkDestroyBuffer(dev, hostBuf, nullptr); vkFreeMemory(dev, hostMem, nullptr);
 	vkDestroyBuffer(dev, devBuf, nullptr); vkFreeMemory(dev, devMem, nullptr);
 	VMX_Destroy(cpuEnc); VMX_Destroy(gpuEnc);
@@ -1339,10 +1392,7 @@ static void BenchP216Suite(VMX_VulkanContext* vk)
 		VkDeviceMemory devMem = VK_NULL_HANDLE, stageMem = VK_NULL_HANDLE;
 		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBuf, &devMem);
-		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &stageBuf, &stageMem);
-		void* sp = nullptr;
-		vkMapMemory(dev, stageMem, 0, imgBytes, 0, &sp);
+		void* sp = MapBenchmarkStage(vk, imgBytes, &stageBuf, &stageMem);
 
 		VMX_VulkanEncodeRing* ring = VMX_VulkanCreateEncodeRing(vk, gpuVmx, hasAlpha, 3, false);
 
@@ -1466,10 +1516,7 @@ static void BenchP216Suite(VMX_VulkanContext* vk)
 		VkDeviceMemory devMem = VK_NULL_HANDLE, stageMem = VK_NULL_HANDLE;
 		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devBuf, &devMem);
-		VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &stageBuf, &stageMem);
-		void* sp = nullptr;
-		vkMapMemory(dev, stageMem, 0, imgBytes, 0, &sp);
+		void* sp = MapBenchmarkStage(vk, imgBytes, &stageBuf, &stageMem);
 
 		for (const auto& cc : contents)
 		{
