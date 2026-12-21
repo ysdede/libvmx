@@ -776,9 +776,9 @@ static int runnable_cpus() {
     return n > 0 ? (int)n : 1;
 }
 
-// The default thread count never exceeds the CPUs the process may run on, and on ARM it uses up to 8
-// of them from 720p.
-static void test_default_threads() {
+// The default thread count never exceeds the CPUs the process may run on, and on ARM it uses
+// clamp(runnable / 2, 4, 8) capped to runnable from 720p through 4K.
+static void check_default_threads_for_current_affinity() {
     const int runnable = runnable_cpus();
     const int heights[] = {480, 720, 1080, 1440, 2160, 4320};
     for (int h : heights) {
@@ -790,10 +790,36 @@ static void test_default_threads() {
             std::to_string(runnable) + " runnable cpus";
         expect(t >= 1 && t <= runnable, (what + ": within 1..runnable").c_str());
 #if defined(_M_ARM64) || defined(__arm64) || defined(__aarch64__) || defined(__ANDROID__)
-        if (h >= 720 && h < 4320) expect(t == std::min(runnable, 8), (what + ": one per core up to 8").c_str());
+        const int armTarget = std::min(runnable, std::max(4, std::min(8, runnable / 2)));
+        if (h >= 720 && h < 4320) expect(t == armTarget, (what + ": clamp(runnable/2, 4, 8)").c_str());
 #endif
         VMX_Destroy(inst);
     }
+}
+
+static void test_default_threads() {
+    check_default_threads_for_current_affinity();
+#if defined(__linux__)
+    cpu_set_t orig;
+    CPU_ZERO(&orig);
+    if (sched_getaffinity(0, sizeof(orig), &orig) == 0 && CPU_COUNT(&orig) >= 2) {
+        std::vector<int> cpus;
+        for (int c = 0; c < CPU_SETSIZE; c++) {
+            if (CPU_ISSET(c, &orig)) cpus.push_back(c);
+        }
+        const int counts[] = {1, 2, 3, 4, 6, 8, 12, 16};
+        for (int want : counts) {
+            if (want > (int)cpus.size()) break;
+            cpu_set_t sub;
+            CPU_ZERO(&sub);
+            for (int i = 0; i < want; i++) CPU_SET(cpus[i], &sub);
+            if (sched_setaffinity(0, sizeof(sub), &sub) == 0) {
+                check_default_threads_for_current_affinity();
+            }
+        }
+        sched_setaffinity(0, sizeof(orig), &orig);
+    }
+#endif
 }
 
 int main() {
