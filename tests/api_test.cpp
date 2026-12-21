@@ -822,6 +822,35 @@ static void test_default_threads() {
 #endif
 }
 
+static void test_pa16_high_quality_noise_roundtrip() {
+    const struct { int w, h; } dims[] = { {16, 16}, {1920, 1080} };
+    for (const auto& d : dims) {
+        const int stride = d.w * 2;
+        std::vector<BYTE> src(static_cast<size_t>(stride) * d.h * 3u);
+        uint32_t s = 0x12345678u;
+        for (size_t i = 0; i < src.size(); i += 2) {
+            s = s * 1664525u + 1013904223u;
+            const uint16_t v = (s & 0x80000000u) ? 0xFFC0u : 0x0000u;
+            src[i] = static_cast<BYTE>(v & 0xFFu);
+            src[i + 1] = static_cast<BYTE>(v >> 8);
+        }
+        VMX_INSTANCE* enc = VMX_Create({d.w, d.h}, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709);
+        VMX_INSTANCE* dec = VMX_Create({d.w, d.h}, VMX_PROFILE_OMT_HQ, VMX_COLORSPACE_BT709);
+        expect(enc && dec, "pa16 q98 noise create");
+        if (!enc || !dec) { if (enc) VMX_Destroy(enc); if (dec) VMX_Destroy(dec); continue; }
+        VMX_SetQuality(enc, 98);
+        expect(VMX_EncodePA16(enc, src.data(), stride, 0) == VMX_ERR_OK, "pa16 q98 noise encode");
+        std::vector<BYTE> wire(static_cast<size_t>(stride) * d.h * 12u + 65536u);
+        const int n = VMX_SaveTo(enc, wire.data(), static_cast<int>(wire.size()));
+        expect(n > 0, "pa16 q98 noise save");
+        expect(n > 0 && VMX_LoadFrom(dec, wire.data(), n) == VMX_ERR_OK, "pa16 q98 noise load");
+        std::vector<BYTE> dst(src.size(), 0);
+        expect(n > 0 && VMX_DecodePA16(dec, dst.data(), stride) == VMX_ERR_OK, "pa16 q98 noise decode");
+        VMX_Destroy(enc);
+        VMX_Destroy(dec);
+    }
+}
+
 int main() {
     test_default_threads();
     test_create_and_param_checks();
@@ -836,6 +865,7 @@ int main() {
     test_save_load_contract();
     test_save_rejects_negative_slice_len();
     test_bgrx_alpha_and_misc();
+    test_pa16_high_quality_noise_roundtrip();
     if (g_fails == 0) {
         std::printf("api: all %d tests passed\n", g_tests);
         return 0;
