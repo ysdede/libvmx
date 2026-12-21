@@ -498,7 +498,11 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 	instance->Slices = new VMX_SLICE_SET * [instance->SliceCount];
 
 	int dcLen = instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 2;
-	int acLen = instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 4;
+	//10-bit PA16 (4 planes = 3 samples per luma pixel) at quality 98 on high-energy noise can exceed
+	//3.5 bytes/luma-pixel (acLen = 4x minus 0.5x protectionBytes), causing VMX_LoadFrom to reject
+	//the slice with VMX_ERR_BUFFER_OVERFLOW. 6x (5.5x usable + 0.5x guard) covers the 10-bit PA16
+	//worst-case AC stream length without altering the wire format.
+	int acLen = instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 6;
 
 	//Each ac stream contains 0xFF to prevent any corrupt frames overflowing the buffer at the entropy stage
 	//The 2 bit code 11 is needed per pixel so (width * sliceHeight * planes) / 8 is enough
