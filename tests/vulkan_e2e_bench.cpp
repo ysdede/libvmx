@@ -283,9 +283,12 @@ bool RunCase(VMX_VulkanContext* vk, int w, int h, bool hasAlpha, const Content& 
 	const VkBufferUsageFlags devUse = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	bool ok = VMX_VulkanCreateBuffer(vk, imgBytes, devUse, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devIn, &mDevIn)
 	       && VMX_VulkanCreateBuffer(vk, imgBytes, devUse, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &devOut, &mDevOut)
-	       && VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-	                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-	                                 &stage, &mStage);
+	       && (VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+	                                  &stage, &mStage) ||
+	           VMX_VulkanCreateBuffer(vk, imgBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+	                                  &stage, &mStage));
 	if (!ok) { printf("buffer allocation failed\n"); return false; }
 
 	void* stagePtr = nullptr;
