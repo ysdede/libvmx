@@ -95,14 +95,13 @@ jobs:
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           bld-in/vmx_nv12_bench --content file:photos/p1015_n0.bgra --rc --fmt nv12 --threads 1 --iters 3 2>&1 | tail -5
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > bld-$1.log 2>&1 || { echo "BUILD FAIL $1"; grep -m8 -E "error" bld-$1.log; }; }
-          for v in master split; do rm -rf ../e$v && cp -r src ../e$v && cp exp/emu_${v}_vmxcodec.cpp ../e$v/vmxcodec.cpp; done
-          bs em $PWD/../emaster; bs es $PWD/../esplit
-          m() { out=$(VMX_SLOW=$5 bld-$1/vmx_nv12_bench $3 --threads $4 --iters 101); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
+          rm -rf ../ssa && cp -r ../szs ../ssa && cp exp/sa_arm.cpp ../ssa/src/vmxcodec_arm.cpp && bs xa $PWD/../ssa/src
           for r in 1 2 3; do
-          for sl in 3 1; do
-          for f in photos/*_n0.bgra; do
-          for v in em es; do m $v ${v}_nv12_s${sl} "--content file:$f --rc --fmt nv12" 4 $sl; done
-          done
+          for t in 1 4 8; do
+          for f in photos/*.bgra; do for fm in nv12 uyvy; do
+          for v in in xa; do m $v ${v}_${fm}_t${t} "--content file:$f --rc --fmt $fm" $t; done
+          done; done
+          [ $t = 1 ] && continue
           for f in photos/*_4k.bgr4; do
-          for v in em es; do m $v ${v}_4k_s${sl} "--content file:$f --rc --fmt nv12 --4k" 4 $sl; done
+          for v in in xa; do m $v ${v}_4k_t${t} "--content file:$f --rc --fmt nv12 --4k" $t; done
           done; done; done
