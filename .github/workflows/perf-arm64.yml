@@ -95,14 +95,16 @@ jobs:
           m() { out=$(bld-$1/vmx_nv12_bench $3 --threads $4 --iters 41); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           bld-in/vmx_nv12_bench --content file:photos/p1015_n0.bgra --rc --fmt nv12 --threads 1 --iters 3 2>&1 | tail -5
           bs() { cmake -S tools/perf_matrix -B bld-$1 -DVMX_SRC=$2 -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build bld-$1 --parallel --target vmx_nv12_bench > bld-$1.log 2>&1 || { echo "BUILD FAIL $1"; grep -m8 -E "error" bld-$1.log; }; }
-          for v in master split; do rm -rf ../e$v && cp -r src ../e$v && cp exp/emu_${v}_vmxcodec.cpp ../e$v/vmxcodec.cpp; done
-          bs em $PWD/../emaster; bs es $PWD/../esplit
+          for v in master order; do rm -rf ../e$v && cp -r ../szs/src ../e$v && cp exp/emu_${v}_vmxcodec.cpp ../e$v/vmxcodec.cpp; done
+          cp exp/emu_order_vmxcodec.h ../eorder/vmxcodec.h
+          bs em $PWD/../emaster; bs eo $PWD/../eorder
           m() { out=$(VMX_SLOW=$5 bld-$1/vmx_nv12_bench $3 --threads $4 --iters 101); echo "### $2 $f"; echo "$out" | grep "^|" | tail -1; }
           for r in 1 2 3; do
-          for sl in 3 1; do
+          for tc in "4 3" "4 0" "8 0" "1 0"; do set -- $tc; t=$1; sl=$2
           for f in photos/*_n0.bgra; do
-          for v in em es; do m $v ${v}_nv12_s${sl} "--content file:$f --rc --fmt nv12" 4 $sl; done
+          for v in em eo; do m $v ${v}_nv12_t${t}s${sl} "--content file:$f --rc --fmt nv12" $t $sl; done
           done
+          [ $t = 1 ] && continue
           for f in photos/*_4k.bgr4; do
-          for v in em es; do m $v ${v}_4k_s${sl} "--content file:$f --rc --fmt nv12 --4k" 4 $sl; done
+          for v in em eo; do m $v ${v}_4k_t${t}s${sl} "--content file:$f --rc --fmt nv12 --4k" $t $sl; done
           done; done; done
