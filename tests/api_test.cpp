@@ -331,6 +331,15 @@ static void test_create_and_param_checks() {
     expect(VMX_GetThreads(inst) == t0, "SetThreads negative ignored");
     VMX_SetThreads(inst, 3);
     expect(VMX_GetThreads(inst) == 3, "SetThreads 3");
+    int ids[8] = {};
+    expect(VMX_GetThreadIds(nullptr, ids, 8) == 0, "GetThreadIds null");
+    expect(VMX_GetThreadIds(inst, ids, 0) == 0, "GetThreadIds no room");
+#if defined(__linux__) || defined(__ANDROID__)
+    expect(VMX_GetThreadIds(inst, ids, 8) == 3, "GetThreadIds count");
+    expect(ids[0] > 0 && ids[1] > 0 && ids[2] > 0 && ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+        "GetThreadIds distinct ids");
+    expect(VMX_GetThreadIds(inst, ids, 2) == 2, "GetThreadIds capped");
+#endif
     VMX_Destroy(inst);
 }
 
